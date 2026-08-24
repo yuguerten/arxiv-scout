@@ -35,11 +35,12 @@ Call update_intent once. The exact original question and clarification answers
 captured from Context.user_content in session state are authoritative; the tool
 will ignore any conflicting arguments reconstructed from conversation history.
 Never include thoughts, transcript text, tool responses, agent labels, or
-instructions. The tool's structured intent and deterministic search_queries are
-authoritative. Do not create date-bearing queries, paper
-metadata, scores, or a final report. Date filtering is optional and controlled by configuration; never invent a
-historical date range. A Python callback publishes the authoritative intent status;
-do not narrate search completion in prose.""",
+instructions. Do not create search queries, date-bearing queries, paper metadata,
+scores, or a final report. The query_planner_agent reads the complete literal
+context and creates the authoritative search query for the research agent. Date
+filtering is optional and controlled by configuration; never invent a historical
+date range. A Python callback publishes intent state; do not narrate search
+completion in prose.""",
     tools=[update_intent],
     after_agent_callback=publish_dispatch_status,
     output_key="dispatcher_status",

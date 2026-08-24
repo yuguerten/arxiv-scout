@@ -1,283 +1,107 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import date, timedelta
 
 from app.config import get_settings
 from app.models import ResearchIntent
 from app.tools.context import ToolContext
 
-_STOP_WORDS = {
-    "about",
-    "according",
-    "after",
-    "agent",
-    "all",
-    "am",
-    "an",
-    "and",
-    "answers",
-    "any",
-    "apply",
-    "applying",
-    "are",
-    "art",
-    "as",
-    "ask",
-    "aspect",
-    "at",
-    "be",
-    "been",
-    "begin",
-    "being",
-    "but",
-    "call",
-    "can",
-    "clarification",
-    "clarifier",
-    "classify",
-    "content",
-    "context",
-    "could",
-    "delegate",
-    "does",
-    "doing",
-    "dont",
-    "dunno",
-    "every",
-    "exploring",
-    "final",
-    "find",
-    "focus",
-    "focusing",
-    "for",
-    "from",
-    "give",
-    "go",
-    "had",
-    "has",
-    "have",
-    "how",
-    "ideal",
-    "important",
-    "include",
-    "includes",
-    "including",
-    "instructions",
-    "interest",
-    "interested",
-    "into",
-    "is",
-    "just",
-    "know",
-    "latest",
-    "like",
-    "may",
-    "me",
-    "might",
-    "moment",
-    "my",
-    "need",
-    "no",
-    "not",
-    "now",
-    "of",
-    "on",
-    "once",
-    "open",
-    "paper",
-    "perform",
-    "please",
-    "prefer",
-    "preferred",
-    "probably",
-    "problem",
-    "recent",
-    "report",
-    "research",
-    "researcher",
-    "researchers",
-    "said",
-    "says",
-    "session",
-    "should",
-    "specific",
-    "start",
-    "state",
-    "synthesis",
-    "synthesizer",
-    "tbh",
-    "that",
-    "the",
-    "their",
-    "them",
-    "then",
-    "there",
-    "this",
-    "thought",
-    "to",
-    "topic",
-    "transfer",
-    "turn",
-    "underlying",
-    "until",
-    "use",
-    "user",
-    "using",
-    "want",
-    "we",
-    "well",
-    "what",
-    "when",
-    "where",
-    "whether",
-    "which",
-    "with",
-    "workflow",
-    "would",
-    "yeah",
-    "you",
-}
-
-_GENERIC_EDGE_WORDS = {
-    "approach",
-    "approaches",
-    "architecture",
-    "architectures",
-    "area",
-    "areas",
-    "constraint",
-    "constraints",
-    "domain",
-    "domains",
-    "example",
-    "examples",
-    "goal",
-    "goals",
-    "info",
-    "information",
-    "method",
-    "methods",
-    "paper",
-    "papers",
-    "research",
-    "study",
-    "studies",
-    "technique",
-    "techniques",
-    "topic",
-    "topics",
-    "work",
-}
-
-_CLAUSE_BOUNDARY = re.compile(
-    r"[.,;:!?()\n]+|\b(?:about|across|affect|affects|against|among|and|between|"
-    r"compare|compared|comparing|concerning|during|for|from|impact|impacts|in|"
-    r"into|of|"
-    r"on|or|over|through|to|until|versus|via|with|without)\b",
-    flags=re.IGNORECASE,
-)
-
-_CONVERSATIONAL_PREFIX = re.compile(
-    r"^\s*(?:(?:hello|hi|hey)\b[,!\s]*)?"
-    r"(?:(?:i|we)\s+(?:am\s+|are\s+|['\u2019]m\s+)?)?"
-    r"(?:curious|interested)\s+(?:to\s+)?"
-    r"(?:know|learn|find\s+out|read)\s+(?:more\s+)?(?:about|on)\s+",
-    flags=re.IGNORECASE,
-)
-
-_NON_RESTRICTIVE_CHOICE = re.compile(
-    r"\b(?:all|any|both|either)\b.*"
-    r"\b(?:cannot|can['\u2019]?t|not|no|unable)\b.*"
-    r"\b(?:choose|decide|pick|select|preference)\w*\b",
-    flags=re.IGNORECASE,
-)
-
 
 def _normalise_phrase(value: str) -> str:
     tokens = re.findall(r"[a-zA-Z][a-zA-Z0-9-]{1,}", value.casefold())
     return " ".join(tokens)
 
-
-def _concept_tokens(value: str) -> list[str]:
-    tokens = [
-        token
-        for token in re.findall(r"[a-zA-Z][a-zA-Z0-9-]{1,}", value.casefold())
-        if token not in _STOP_WORDS
-        and not token.isdigit()
-        and not (len(token) == 4 and token.startswith(("19", "20")))
-    ]
-    aliases = {"serie": "series"}
-    return [
-        aliases.get(token, f"{token}n" if token.endswith("atio") else token)
-        for token in tokens
-    ]
-
-
 def extract_concept_candidates(text: str, limit: int = 8) -> list[str]:
-    """Extract domain-agnostic scientific phrases from literal user text."""
+    """Split text into normalized phrases for compatibility and fallback use."""
 
-    text = _CONVERSATIONAL_PREFIX.sub("", text)
-    text = re.sub(
-        r"\bapplied\s+(?=(?:for|on|to)\b)",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"\b(?:state[- ]of[- ]the[- ]art|not important|at the moment)\b",
-        " ",
-        text,
-        flags=re.IGNORECASE,
-    )
-    text = re.sub(
-        r"\b(?:i am )?open to any domain(?: or industry)?(?: not important)?\b",
-        " ",
-        text,
-        flags=re.IGNORECASE,
-    )
-    negative_constraint = re.search(
-        r"\b(?:no|not(?:\s+(?:a|an))?)\s+(?:\w+\s+){0,3}"
-        r"(?:constraint|preference|requirement)s?\b",
-        text,
-        flags=re.IGNORECASE,
-    )
-    if negative_constraint:
-        text = text[: negative_constraint.start()]
+    if limit <= 0:
+        return []
+    text = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
 
     concepts: list[str] = []
-    for clause in _CLAUSE_BOUNDARY.split(text):
-        tokens = _concept_tokens(clause)
-        while tokens and tokens[0] in _GENERIC_EDGE_WORDS:
-            tokens.pop(0)
-        while tokens and tokens[-1] in _GENERIC_EDGE_WORDS:
-            tokens.pop()
-        if not tokens:
-            continue
-
-        phrases = [tokens]
-        if len(tokens) > 5:
-            phrases = [tokens[:4], tokens[-4:]]
-        for phrase_tokens in phrases:
-            phrase = " ".join(phrase_tokens)
-            if phrase and phrase not in concepts:
-                concepts.append(phrase)
-            if len(concepts) == limit:
-                return concepts
+    for clause in re.split(r"[.,;:!?()\n]+", text):
+        phrase = _normalise_phrase(clause)
+        if phrase and phrase not in concepts:
+            concepts.append(phrase)
+        if len(concepts) == limit:
+            break
     return concepts
 
 
-def extract_keyword_candidates(text: str, limit: int = 20) -> list[str]:
-    """Flatten extracted concepts into deterministic ranking keywords."""
+def extract_keyword_candidates(
+    intent: str | Mapping[str, object], limit: int = 20
+) -> list[str]:
+    """Extract lexical terms; semantic selection is delegated to the agent."""
+
+    if limit <= 0:
+        return []
+
+    if isinstance(intent, Mapping):
+        sources: list[str] = []
+        for field in ("core_concepts", "refinement_concepts", "inclusion_criteria"):
+            values = intent.get(field, [])
+            if isinstance(values, str):
+                values = [values]
+            if isinstance(values, list | tuple):
+                sources.extend(value for value in values if isinstance(value, str))
+        if not sources:
+            sources = [
+                value
+                for field in ("original_question", "clarified_question")
+                if isinstance(value := intent.get(field), str)
+            ]
+    else:
+        sources = [intent]
 
     keywords: list[str] = []
-    for concept in extract_concept_candidates(text, limit=limit):
-        for word in re.findall(r"[a-z0-9]+", concept):
-            if len(word) >= 3 and word not in keywords:
+    seen: set[str] = set()
+    for source in sources:
+        for concept in extract_concept_candidates(source, limit=limit):
+            for word in re.findall(r"[a-z0-9]+", concept.casefold()):
+                if len(word) < 3 or word in seen:
+                    continue
+                seen.add(word)
                 keywords.append(word)
-            if len(keywords) == limit:
-                return keywords
+                if len(keywords) == limit:
+                    return keywords
     return keywords
+
+
+def set_concise_search_query(
+    query: str, tool_context: ToolContext | None = None
+) -> dict[str, object]:
+    """Store the query selected by the query-planner agent."""
+
+    intent = tool_context.state.get("research_intent", {}) if tool_context else {}
+    if not isinstance(intent, dict):
+        intent = {}
+
+    candidate = _normalise_phrase(query)
+    if candidate:
+        queries = [candidate]
+        used_fallback = False
+    else:
+        queries = build_search_queries(
+            intent.get("core_concepts", []), intent.get("refinement_concepts", [])
+        )
+        used_fallback = True
+
+    if tool_context is not None:
+        intent["search_queries"] = queries
+        if candidate:
+            # Ranking and scope checks consume the same agent-selected terms as
+            # retrieval, instead of trusting pre-agent lexical guesses.
+            intent["core_concepts"] = [candidate]
+            intent["keywords"] = extract_keyword_candidates(candidate, limit=20)
+        tool_context.state["research_intent"] = intent
+        tool_context.state["search_queries"] = queries
+
+    return {
+        "search_queries": queries,
+        "used_fallback": used_fallback,
+    }
 
 
 def build_search_queries(
@@ -346,33 +170,12 @@ def _merge_concepts(texts: list[str], excluded: list[str], limit: int = 8) -> li
     excluded_keys = {_normalise_phrase(value) for value in excluded}
     concepts: list[str] = []
     for text in texts:
-        if _NON_RESTRICTIVE_CHOICE.search(text):
-            continue
-        # A standalone "Any ..." clarification means that dimension is not a
-        # search constraint. Removing the whole sentence avoids turning it
-        # into a false positive concept while remaining domain-independent.
-        text = re.sub(
-            r"(?:^|(?<=[.!?]))\s*any\b[^.!?\n]*[.!?]?",
-            " ",
-            text,
-            flags=re.IGNORECASE,
-        )
-        extracted = extract_concept_candidates(text, limit=limit)
-        if 1 < len(extracted) <= 3 and all(
-            len(concept.split()) == 1 for concept in extracted
-        ):
-            extracted = [" ".join(extracted)]
-        elif len(extracted) >= 2 and all(
-            len(concept.split()) == 1 for concept in extracted[:2]
-        ):
-            extracted = [" ".join(extracted[:2]), *extracted[2:]]
-        for concept in extracted:
-            key = _normalise_phrase(concept)
-            if key and key not in excluded_keys and concept not in concepts:
-                concepts.append(concept)
-                excluded_keys.add(key)
-            if len(concepts) == limit:
-                return concepts
+        concept = _normalise_phrase(text)
+        if concept and concept not in excluded_keys and concept not in concepts:
+            concepts.append(concept)
+            excluded_keys.add(concept)
+        if len(concepts) == limit:
+            return concepts
     return concepts
 
 
@@ -398,15 +201,12 @@ def update_intent(
                     answer.strip() for answer in captured_answers if answer.strip()
                 ]
 
-    core_concepts = extract_concept_candidates(original_question, limit=4)
-    refinement_concepts = _merge_concepts(
-        clarification_answers, excluded=core_concepts, limit=8
-    )
-    if not core_concepts and refinement_concepts:
-        core_concepts = refinement_concepts[:2]
-        refinement_concepts = refinement_concepts[2:]
-    concepts = [*core_concepts, *refinement_concepts]
-    keywords = extract_keyword_candidates("; ".join(concepts))
+    # Query semantics are produced by query_planner_agent from the complete
+    # literal context. Do not publish lexical guesses that downstream ranking
+    # could mistake for authoritative intent.
+    core_concepts: list[str] = []
+    refinement_concepts: list[str] = []
+    keywords: list[str] = []
     clarified_question = " ".join(clarification_answers).strip() or None
     settings = get_settings()
     end_date = date.today() if settings.enforce_recent_filter else None
@@ -421,7 +221,7 @@ def update_intent(
         core_concepts=core_concepts,
         refinement_concepts=refinement_concepts,
         keywords=keywords,
-        search_queries=build_search_queries(core_concepts, refinement_concepts),
+        search_queries=[],
         target_paper_count=target_paper_count,
         start_date=start_date,
         end_date=end_date,

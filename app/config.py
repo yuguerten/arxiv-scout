@@ -22,11 +22,11 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://postgres:postgres@localhost:5432/literature_agent"
     )
-    embedding_provider: str = "lmstudio"
-    embedding_model: str = "text-embedding-nomic-embed-text-v1.5"
-    embedding_api_key: str = "lm-studio"
-    embedding_api_base: str = "http://localhost:1234/v1"
-    embedding_dimensions: int = 768
+    embedding_provider: str = "openrouter"
+    embedding_model: str = "nvidia/llama-nemotron-embed-vl-1b-v2:free"
+    embedding_api_key: str | None = None
+    embedding_api_base: str = "https://openrouter.ai/api/v1"
+    embedding_dimensions: int = 2048
 
     recent_days: int = 730
     enforce_recent_filter: bool = False

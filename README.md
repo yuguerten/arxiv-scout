@@ -35,8 +35,10 @@ export OPENROUTER_API_KEY="sk-or-v1-your-key"
 uv run adk web
 ```
 
-Embeddings remain configured independently through LM Studio by default. Set
-`EMBEDDING_PROVIDER` and its API settings if you want to move embeddings too.
+Embeddings use OpenRouter by default with NVIDIA's multimodal embedding model.
+Set `OPENROUTER_API_KEY` before starting ADK. The model returns 2048-dimensional
+vectors; if switching from the previous LM Studio setup, recreate the local
+`papers` table so its pgvector column uses the new dimension.
 Set `SEMANTIC_SCHOLAR_API_KEY` when available; the API can be used without a key
 at lower rate limits.
 
@@ -64,4 +66,3 @@ The database must have the pgvector server extension installed. The application 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
 ```
-
