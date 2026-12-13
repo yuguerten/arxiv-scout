@@ -44,7 +44,8 @@ async def test_enrich_adds_citations_and_keeps_unknown_papers(monkeypatch):
     assert result[0].citation_count == 12
     assert result[0].semantic_scholar_id == "s2-id"
     assert result[0].doi == "10.1/x"
-    assert result[1] == papers[1]
+    assert result[1].citation_count is None
+    assert result[1].citation_retrieved_at is not None  # asked, but unknown
     assert sent[0]["json"] == {"ids": ["ARXIV:2401.12345", "ARXIV:2401.12346"]}
     assert sent[0]["headers"] == {"x-api-key": "test-key"}
 

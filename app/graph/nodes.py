@@ -1,7 +1,7 @@
 """The steps of one research run.
 
 Each method is a graph node: it reads the state and returns only what changed.
-A source that fails becomes a warning. An LLM outage is raised, so the run stops and
+A source that fails becomes a warning, and so does one missing LLM answer. An outage is raised, so the run stops and
 can be resumed from its last checkpoint.
 """
 
@@ -23,7 +23,7 @@ from app.graph import prompts
 from app.graph.citations import cited_numbers, normalize_citations, strip_citations
 from app.graph.prompts import as_data
 from app.graph.state import Citation, Clarification, PaperGrade, ResearchState
-from app.llm import StructuredOutputError, ask_structured, ask_text
+from app.llm import NoAnswerError, ask_structured, ask_text
 from app.models import PaperCandidate, Passage
 from app.ports import Deps
 from app.tools.arxiv import without_version
@@ -109,7 +109,7 @@ class ResearchNodes:
             decision = await ask_structured(
                 self._deps.llm, ClarifyDecision, _chat(prompts.CLARIFY, *content)
             )
-        except StructuredOutputError as error:
+        except NoAnswerError as error:
             answers = [item.answer for item in answered]
             return {
                 "refined_question": " ".join([question, *answers]),
@@ -159,7 +159,7 @@ class ResearchNodes:
                 ),
             )
             proposed = plan.queries
-        except StructuredOutputError as error:
+        except NoAnswerError as error:
             warnings = _warn(state, f"Query planning failed: {error}")
             proposed = [state["refined_question"], *state["gaps"]]
 
@@ -228,13 +228,7 @@ class ResearchNodes:
                 if paper is not None:
                     new[arxiv_id] = paper
 
-        enriched = await _attempt(
-            self._deps.citations.enrich(list(new.values())),
-            list(new.values()),
-            "Citation counts are missing",
-            problems,
-        )
-        new.update({paper.arxiv_id: paper for paper in enriched})
+        await self._add_citations(new, problems)
         candidates = {**known, **new}
         return {
             "candidates": candidates,
@@ -242,6 +236,24 @@ class ResearchNodes:
             "new_papers_per_round": [*state["new_papers_per_round"], len(new)],
             "warnings": _warn(state, *problems),
         }
+
+    async def _add_citations(
+        self, papers: dict[str, PaperCandidate], problems: list[str]
+    ) -> None:
+        if not papers:
+            return
+        enriched = await _attempt(
+            self._deps.citations.enrich(list(papers.values())),
+            None,
+            "Citation counts are missing",
+            problems,
+        )
+        if enriched is None:
+            return
+        # By contract a rate limit does not raise: the papers come back unchanged.
+        if not any(p.citation_retrieved_at or p.citation_count for p in enriched):
+            problems.append("Citation counts are missing (rate limit)")
+        papers.update({paper.arxiv_id: paper for paper in enriched})
 
     async def _library_paper(
         self, passage: Passage, problems: list[str]
@@ -354,7 +366,7 @@ class ResearchNodes:
                     as_data("papers", shown),
                 ),
             )
-        except StructuredOutputError as error:
+        except NoAnswerError as error:
             problems.append(f"Grading failed: {error}")
             return {}
         asked = {paper.arxiv_id for paper in papers}
@@ -406,7 +418,7 @@ class ResearchNodes:
                     as_data("papers", shown),
                 ),
             )
-        except StructuredOutputError as error:
+        except NoAnswerError as error:
             problems.append(f"Gaps not analysed: {error}")
             return []
         return answer.gaps[:3]
@@ -468,22 +480,26 @@ class ResearchNodes:
             as_data("refined_question", state["refined_question"]),
             as_data("papers", shown),
         )
-        report = normalize_citations(await ask_text(self._deps.llm, messages))
-        invalid = cited_numbers(report) - valid
-        if invalid or not cited_numbers(report):
-            found = f"unknown numbers {sorted(invalid)}" if invalid else "no citation"
-            repair = prompts.REPAIR.format(problems=found, valid=sorted(valid))
-            messages += [AIMessage(report or "(no answer)"), HumanMessage(repair)]
-            report = normalize_citations(await ask_text(self._deps.llm, messages))
-            invalid = cited_numbers(report) - valid
-
+        report = ""
         problems: list[str] = []
+        try:
+            report = normalize_citations(await ask_text(self._deps.llm, messages))
+            problem = _citation_problem(report, valid)
+            if problem:
+                repair = prompts.REPAIR.format(problem=problem, valid=sorted(valid))
+                messages += [AIMessage(report or "(no answer)"), HumanMessage(repair)]
+                repaired = await ask_text(self._deps.llm, messages)
+                report = normalize_citations(repaired)
+        except NoAnswerError as error:
+            problems.append(f"Report not finished: {error}")
+
+        invalid = cited_numbers(report) - valid
         if invalid:
             report = strip_citations(report, invalid)
             problems.append(f"Removed citations to unknown papers: {sorted(invalid)}")
         if not cited_numbers(report):
             # Text without any source cannot be checked, so it is not shown.
-            problems.append("The report cited no paper: only the paper list is shown")
+            problems.append("No cited report: only the paper list is shown")
             report = "Papers found for this question:\n\n" + "\n".join(
                 f"- {paper.title} [{number}]"
                 for number, paper in enumerate(approved, start=1)
@@ -535,9 +551,21 @@ async def _attempt(
         return await call
     except Exception as error:
         # The user sees only the error type: a message can hold a URL or a key.
-        logger.warning(problem, exc_info=True)
-        problems.append(f"{problem} ({type(error).__name__})")
+        logger.warning("%s: %r", problem, error)
+        response = getattr(error, "response", None)
+        limited = getattr(response, "status_code", None) == 429
+        reason = "rate limit" if limited else type(error).__name__
+        problems.append(f"{problem} ({reason})")
         return default
+
+
+def _citation_problem(report: str, valid: set[int]) -> str | None:
+    cited = cited_numbers(report)
+    if not cited:
+        return "there is no citation"
+    if cited - valid:
+        return f"unknown numbers {sorted(cited - valid)}"
+    return None
 
 
 def _query_key(query: str) -> frozenset[str]:
@@ -549,23 +577,19 @@ def _query_key(query: str) -> frozenset[str]:
 def _merge_passages(
     known: dict[str, list[Passage]], found: Iterable[Passage]
 ) -> dict[str, list[Passage]]:
-    """Group passages by paper, without duplicates, best scores first."""
+    """Group passages by paper, without duplicates, first found first.
 
-    merged = {
-        arxiv_id: {passage.index: passage for passage in passages}
-        for arxiv_id, passages in known.items()
-    }
+    `Passage.score` is not used: it is relative to one query, so scores from two
+    queries cannot be compared, and a high one does not mean a relevant paper.
+    """
+
+    merged = {arxiv_id: list(passages) for arxiv_id, passages in known.items()}
     for passage in found:
-        paper = merged.setdefault(without_version(passage.arxiv_id), {})
-        previous = paper.get(passage.index)
-        if previous is None or passage.score > previous.score:
-            paper[passage.index] = passage
-    return {
-        arxiv_id: sorted(by_index.values(), key=lambda p: p.score, reverse=True)[
-            :PASSAGES_PER_PAPER
-        ]
-        for arxiv_id, by_index in merged.items()
-    }
+        paper = merged.setdefault(without_version(passage.arxiv_id), [])
+        seen = any(passage.index == other.index for other in paper)
+        if not seen and len(paper) < PASSAGES_PER_PAPER:
+            paper.append(passage)
+    return merged
 
 
 def _texts(passages: Sequence[Passage]) -> list[str]:
@@ -575,10 +599,13 @@ def _texts(passages: Sequence[Passage]) -> list[str]:
 def _nothing_found(state: ResearchState) -> str:
     """Say what was tried. No LLM here: it would be tempted to fill the hole."""
 
-    queries = "\n".join(f"- {query}" for query in state["tried_queries"])
-    return (
-        "No paper was approved for this question, so there is no report.\n\n"
-        f"{len(state['candidates'])} papers were found in {state['round']} rounds. "
-        f"{len(state['grades'])} were graded and none was relevant enough.\n\n"
-        f"Queries tried:\n{queries}"
-    )
+    found, graded = len(state["candidates"]), len(state["grades"])
+    parts = [
+        "No paper was approved for this question, so there is no report.",
+        f"Papers found: {found}. Papers graded: {graded}. Relevant enough: 0.",
+        "Queries tried:\n" + "\n".join(f"- {q}" for q in state["tried_queries"]),
+    ]
+    if state["warnings"]:
+        problems = "\n".join(f"- {warning}" for warning in state["warnings"])
+        parts.append(f"Problems that may explain this result:\n{problems}")
+    return "\n\n".join(parts)

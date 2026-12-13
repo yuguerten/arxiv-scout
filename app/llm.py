@@ -10,7 +10,7 @@ from typing import Any, TypeVar, cast
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
-from openai import LengthFinishReasonError
+from openai import LengthFinishReasonError, RateLimitError
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
@@ -18,8 +18,12 @@ from app.config import Settings
 T = TypeVar("T", bound=BaseModel)
 
 
-class StructuredOutputError(ValueError):
-    """The model did not return valid JSON, even after one retry."""
+class NoAnswerError(Exception):
+    """No usable answer: invalid JSON twice, or a rate limit that did not clear.
+
+    The graph can go on without one answer, so it turns this into a warning. Other
+    errors, such as a wrong key or an outage, are not converted and stop the run.
+    """
 
 
 def build_chat_model(settings: Settings) -> BaseChatModel:
@@ -56,7 +60,10 @@ async def ask_text(
 ) -> str:
     """Return the answer without the reasoning some models put before it."""
 
-    reply = await llm.ainvoke(list(messages), **options)
+    try:
+        reply = await llm.ainvoke(list(messages), **options)
+    except RateLimitError as error:  # after the client's own retries and fallback
+        raise NoAnswerError("LLM rate limit reached") from error
     return _without_reasoning(reply.text)
 
 
@@ -92,9 +99,7 @@ async def ask_structured(
                     "Send the corrected JSON object only."
                 ),
             ]
-    raise StructuredOutputError(
-        f"no valid {schema.__name__} after one retry"
-    ) from problem
+    raise NoAnswerError(f"no valid {schema.__name__} after one retry") from problem
 
 
 def _with_instructions(

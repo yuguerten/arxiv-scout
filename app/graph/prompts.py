@@ -68,7 +68,7 @@ list of references: it is added for you.
 
 {UNTRUSTED}"""
 
-REPAIR = """Your report has citation problems: {problems}
+REPAIR = """Your report has a citation problem: {problem}.
 
 Valid numbers are {valid}. Send the full corrected report. Remove a claim when no
 paper supports it."""

@@ -4,10 +4,13 @@ import json
 import re
 from datetime import date
 
+import httpx
+import httpx2
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.types import Command
+from openai import RateLimitError
 
 from app.config import Settings
 from app.graph import build_graph, prompts
@@ -342,7 +345,7 @@ async def test_report_without_citation_is_replaced_by_the_paper_list() -> None:
 
     assert "Trust me" not in result["report"]
     assert [c.number for c in result["citations"]] == [1, 2]
-    assert any("cited no paper" in warning for warning in result["warnings"])
+    assert any("No cited report" in warning for warning in result["warnings"])
 
 
 async def test_failed_sources_become_warnings() -> None:
@@ -436,6 +439,42 @@ async def test_run_survives_an_llm_that_never_returns_json() -> None:
     assert result["status"] == "incomplete"
     assert "No paper was approved" in result["report"]
     assert len(result["warnings"]) == 4
+
+
+def too_many_requests() -> RateLimitError:
+    request = httpx2.Request("POST", "https://example.test")
+    return RateLimitError(
+        "429", response=httpx2.Response(429, request=request), body=None
+    )
+
+
+async def test_rate_limits_are_named_in_the_warnings() -> None:
+    request = httpx.Request("GET", "https://example.test")
+    arxiv_error = httpx.HTTPStatusError(
+        "429", request=request, response=httpx.Response(429, request=request)
+    )
+    papers = FakePaperSource({"q1": arxiv_error, "q2": [make_paper("2401.00002")]})
+
+    result = await run(
+        script(write=[too_many_requests()]),
+        settings(max_papers=1),
+        papers=papers,
+        citations=FakeCitationSource(rate_limited=True),
+    )
+
+    assert "arXiv search failed for 'q1' (rate limit)" in result["warnings"]
+    assert "Citation counts are missing (rate limit)" in result["warnings"]
+    assert "Report not finished: LLM rate limit reached" in result["warnings"]
+    assert "Paper 2401.00002 [1]" in result["report"]
+
+
+async def test_rate_limited_grading_is_explained_in_the_empty_report() -> None:
+    llm = script(grade=[too_many_requests()], write=[])
+
+    result = await run(llm, settings(max_rounds=1), papers=two_papers())
+
+    assert result["approved"] == result["citations"] == []
+    assert "rate limit" in result["report"]
 
 
 async def test_llm_outage_is_not_hidden() -> None:

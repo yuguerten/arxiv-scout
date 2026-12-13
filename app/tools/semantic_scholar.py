@@ -57,7 +57,9 @@ class SemanticScholarSource:
         now = datetime.now(UTC)
         # One entry per ID, in order; null when the paper is unknown.
         return [
-            _with_citations(paper, entry, now) if entry else paper
+            _with_citations(paper, entry, now)
+            if entry
+            else paper.model_copy(update={"citation_retrieved_at": now})
             for paper, entry in zip(papers, response.json(), strict=True)
         ]
 

@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.llm import StructuredOutputError, ask_structured, build_chat_model
+from app.llm import NoAnswerError, ask_structured, build_chat_model
 from tests.fakes import FakeChatModel
 
 
@@ -49,7 +49,7 @@ async def test_retry_shows_the_validation_error_to_the_model() -> None:
 async def test_gives_up_after_one_retry() -> None:
     llm = fake("no", "still no", '{"value": 3}')
 
-    with pytest.raises(StructuredOutputError):
+    with pytest.raises(NoAnswerError):
         await ask_structured(llm, Answer, MESSAGES)
 
     assert len(llm.calls) == 2

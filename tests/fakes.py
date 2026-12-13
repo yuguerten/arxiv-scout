@@ -76,14 +76,19 @@ class FakePaperSource:
 
 
 class FakeCitationSource:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(
+        self, error: Exception | None = None, rate_limited: bool = False
+    ) -> None:
         self.error = error
+        self.rate_limited = rate_limited
         self.requested: list[str] = []
 
     async def enrich(self, papers: Sequence[PaperCandidate]) -> list[PaperCandidate]:
         self.requested += [paper.arxiv_id for paper in papers]
         if self.error:
             raise self.error
+        if self.rate_limited:
+            return list(papers)
         return [paper.model_copy(update={"citation_count": 7}) for paper in papers]
 
 
