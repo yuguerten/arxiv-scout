@@ -1,9 +1,45 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 import httpx
+
+
+class RequestPacer:
+    """Let one request through at a time, with a minimum delay between starts.
+
+    Usage: `async with pacer: ...`. Create one per API and per process.
+    """
+
+    def __init__(self, min_interval: float) -> None:
+        self._min_interval = min_interval
+        self._lock = asyncio.Lock()
+        self._last_start: float | None = None
+
+    async def __aenter__(self) -> None:
+        await self._lock.acquire()
+        try:
+            if self._last_start is not None:
+                elapsed = time.monotonic() - self._last_start
+                await asyncio.sleep(max(self._min_interval - elapsed, 0.0))
+        except BaseException:  # cancelled while waiting: let the next one in
+            self._lock.release()
+            raise
+        self._last_start = time.monotonic()
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        self._lock.release()
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """Read the delay asked by the server; the header can also be a date."""
+
+    try:
+        return max(float(response.headers["retry-after"]), 0.0)
+    except (KeyError, ValueError):
+        return None
 
 
 async def request_with_retries(
@@ -31,9 +67,9 @@ async def request_with_retries(
             )
             if attempt == retries - 1:
                 return response
-            retry_after = response.headers.get("retry-after")
-            if retry_after:
-                delay = float(retry_after)
+            retry_after = _retry_after_seconds(response)
+            if retry_after is not None:
+                delay = retry_after
             elif response.status_code == 429:
                 delay = 10.0 * (attempt + 1)
             else:

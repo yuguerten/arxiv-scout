@@ -1,26 +1,28 @@
+"""arXiv search."""
+
 from __future__ import annotations
 
-import asyncio
 import re
-import time
 import xml.etree.ElementTree as ET
-from datetime import date, timedelta
-from typing import Any
+from datetime import date
 
 import httpx
 
-from app.config import get_settings
+from app.config import Settings
 from app.models import PaperCandidate
-from app.tools.context import ToolContext
-from app.tools.http import request_with_retries
-from app.tools.intent import build_search_queries, extract_concept_candidates
+from app.tools.http import RequestPacer, request_with_retries
+from app.tools.ranking import recent_papers
 
 ATOM = "http://www.w3.org/2005/Atom"
 NS = {"atom": ATOM}
 
 _STOPWORDS = {
     "and",
+    "are",
+    "can",
+    "does",
     "for",
+    "how",
     "or",
     "the",
     "about",
@@ -44,18 +46,15 @@ _STOPWORDS = {
     "with",
 }
 
-_ARXIV_REQUEST_LOCK = asyncio.Lock()
-_ARXIV_LAST_REQUEST = 0.0
-_MAX_ARXIV_SEARCH_CALLS = 6
-_MAX_ARXIV_RESULTS = 10
-_MAX_ABSTRACT_CHARS = 1600
+_MIN_INTERVAL_SECONDS = 3.5  # arXiv asks for one request every three seconds
+_MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
 
 def build_arxiv_query(query: str) -> str:
     """Render natural or phrase-planned text as a fielded arXiv query."""
 
     if '"' not in query and not re.search(r"\b(?:AND|OR|ANDNOT)\b", query):
-        concepts = extract_concept_candidates(query)
+        concepts = re.split(r"[.,;:!?()\n]+", query)
     else:
         concepts = []
         for match in re.finditer(r'"([^"]+)"|([a-zA-Z][a-zA-Z0-9-]*)', query):
@@ -111,6 +110,12 @@ def build_arxiv_query(query: str) -> str:
     if not clauses:
         raise ValueError("arXiv query must contain at least one searchable term")
     return " AND ".join(clauses)
+
+
+def without_version(arxiv_id: str) -> str:
+    """Drop the v1/v2 suffix: two versions are the same paper."""
+
+    return re.sub(r"v[0-9]+\Z", "", arxiv_id.strip())
 
 
 def _clean_text(value: str | None) -> str:
@@ -169,107 +174,38 @@ def parse_arxiv_feed(xml_payload: str) -> list[PaperCandidate]:
     return papers
 
 
-async def search_arxiv(
-    query: str,
-    start_date: str | None = None,
-    end_date: str | None = None,
-    max_results: int = 15,
-    tool_context: ToolContext | None = None,
-) -> list[dict[str, Any]]:
-    """Search arXiv and return normalized paper metadata.
+class ArxivSource:
+    """`PaperSource` backed by the arXiv API. One instance per process.
 
-    This is an ADK-compatible tool. Date filtering is optional and repeated
-    locally when enabled because source APIs can return incomplete or inconsistent
-    date data.
+    It runs exactly the query it receives: choosing queries, and not repeating
+    them, is the job of the graph.
     """
 
-    search_index = 0
-    if tool_context is not None:
-        search_index = tool_context.state.get("arxiv_search_calls", 0)
-        queries = tool_context.state.get("search_queries", [])
-        if not queries:
-            intent = tool_context.state.get("research_intent", {})
-            if isinstance(intent, dict):
-                queries = intent.get("search_queries", []) or build_search_queries(
-                    intent.get("core_concepts", []) or intent.get("keywords", []),
-                    intent.get("refinement_concepts", []),
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
+
+    async def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
+        params = {
+            "search_query": build_arxiv_query(query),
+            "start": 0,
+            "max_results": max_results,
+            "sortBy": "relevance",
+            "sortOrder": "descending",
+        }
+        timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
+        headers = {"User-Agent": "agentic-literature-researcher/0.1"}
+        async with self._pacer:
+            async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+                response = await request_with_retries(
+                    client, "GET", self._settings.arxiv_api_url, params=params
                 )
-        if queries:
-            query = queries[search_index % len(queries)]
-            tool_context.state["active_search_query"] = query
-    arxiv_query = build_arxiv_query(query)
-    effective_max_results = min(max_results, _MAX_ARXIV_RESULTS)
-    settings = get_settings()
-    policy_end = date.today()
-    policy_start = policy_end - timedelta(days=settings.recent_days)
-    filter_enabled = settings.enforce_recent_filter
-    # Date filtering is opt-in. When disabled, arXiv results from every
-    # publication date remain eligible and freshness is used only for ranking.
-    effective_start_date = policy_start.isoformat() if filter_enabled else None
-    effective_end_date = policy_end.isoformat() if filter_enabled else None
-    cache_key = (
-        f"{arxiv_query}|{effective_start_date}|{effective_end_date}|"
-        f"{effective_max_results}"
-    )
-    if tool_context is not None:
-        cache = tool_context.state.setdefault("arxiv_query_cache", {})
-        if cache_key in cache:
-            return cache[cache_key]
-        calls = tool_context.state.get("arxiv_search_calls", 0)
-        if calls >= _MAX_ARXIV_SEARCH_CALLS:
-            tool_context.state["arxiv_search_exhausted"] = True
-            return []
-        tool_context.state["arxiv_search_calls"] = calls + 1
+                response.raise_for_status()
 
-    params = {
-        "search_query": arxiv_query,
-        "start": 0,
-        "max_results": effective_max_results,
-        "sortBy": "relevance",
-        "sortOrder": "descending",
-    }
-    timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
-    headers = {"User-Agent": "agentic-literature-researcher/0.1"}
-    global _ARXIV_LAST_REQUEST
-    async with _ARXIV_REQUEST_LOCK:
-        wait_for = 3.5 - (time.monotonic() - _ARXIV_LAST_REQUEST)
-        if wait_for > 0:
-            await asyncio.sleep(wait_for)
-        _ARXIV_LAST_REQUEST = time.monotonic()
-        async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
-            response = await request_with_retries(
-                client, "GET", settings.arxiv_api_url, params=params
-            )
-            response.raise_for_status()
-
-    papers = parse_arxiv_feed(response.text)
-    if filter_enabled:
-        lower_bound = date.fromisoformat(effective_start_date)
-        upper_bound = date.fromisoformat(effective_end_date)
         papers = [
-            paper
-            for paper in papers
-            if lower_bound <= paper.published_at <= upper_bound
+            paper.model_copy(update={"abstract": paper.abstract[:_MAX_ABSTRACT_CHARS]})
+            for paper in parse_arxiv_feed(response.text)
         ]
-    result = [
-        paper.model_copy(
-            update={"abstract": paper.abstract[:_MAX_ABSTRACT_CHARS]}
-        ).model_dump(mode="json")
-        for paper in papers
-    ]
-    if tool_context is not None:
-        tool_context.state["research_window"] = {
-            "filter_enabled": filter_enabled,
-            "start_date": effective_start_date,
-            "end_date": effective_end_date,
-            "recent_days": settings.recent_days,
-        }
-        existing = {
-            paper.get("arxiv_id") for paper in tool_context.state.get("candidates", [])
-        }
-        tool_context.state["candidates"] = [
-            *tool_context.state.get("candidates", []),
-            *[paper for paper in result if paper.get("arxiv_id") not in existing],
-        ]
-        tool_context.state.setdefault("arxiv_query_cache", {})[cache_key] = result
-    return result
+        if self._settings.enforce_recent_filter:
+            papers = recent_papers(papers, date.today(), self._settings.recent_days)
+        return papers
