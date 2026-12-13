@@ -13,6 +13,7 @@ def _normalise_phrase(value: str) -> str:
     tokens = re.findall(r"[a-zA-Z][a-zA-Z0-9-]{1,}", value.casefold())
     return " ".join(tokens)
 
+
 def extract_concept_candidates(text: str, limit: int = 8) -> list[str]:
     """Split text into normalized phrases for compatibility and fallback use."""
 

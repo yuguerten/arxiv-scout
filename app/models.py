@@ -51,26 +51,20 @@ class PaperCandidate(BaseModel):
     critic_reasons: list[str] = Field(default_factory=list)
 
 
+class Passage(BaseModel):
+    """A piece of a saved paper, as found in the library."""
+
+    arxiv_id: str
+    title: str
+    text: str
+    index: int = 0
+    url: str = ""
+    published_at: date | None = None
+    score: float = 0.0
+
+
 class CriticDecision(BaseModel):
     arxiv_id: str
     status: Literal["approved", "rejected"]
     relevance_score: float
     reasons: list[str] = Field(default_factory=list)
-
-
-class ResearchState(BaseModel):
-    """Serializable state shared by the dispatcher, loop, and synthesizer."""
-
-    original_question: str
-    clarification_question: str | None = None
-    clarification_answers: list[str] = Field(default_factory=list)
-    intent: ResearchIntent | None = None
-    search_queries: list[str] = Field(default_factory=list)
-    candidates: list[PaperCandidate] = Field(default_factory=list)
-    ranked_papers: list[PaperCandidate] = Field(default_factory=list)
-    critic_decisions: list[CriticDecision] = Field(default_factory=list)
-    approved_papers: list[PaperCandidate] = Field(default_factory=list)
-    iteration: int = 0
-    max_iterations: int = 3
-    loop_complete: bool = False
-    report: str | None = None

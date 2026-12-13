@@ -1,0 +1,22 @@
+# Migration progress
+
+Moving the research agent from Google ADK to LangGraph on AWS.
+The design is in `docs/system_design_3_aws_target.png` and `docs/system_design_4_background.png`.
+
+`master` keeps the old ADK version. Work happens on `migration/langgraph-aws`.
+
+| Part | Branch | Owner | Status |
+|---|---|---|---|
+| Shared settings and interfaces | `migration/langgraph-aws` | Lead | Done |
+| Agent: clarify, plan, search, grade, write | `feat/langgraph-agent` | AI engineer | In progress |
+| Library: S3, Weaviate, embeddings, indexer | `feat/retrieval` | Data engineer | In progress |
+| API, state, tracing, Docker image | `feat/api` | Backend engineer | In progress |
+| AWS: Terraform, CI and deploy | `feat/aws-infra` | AWS architect | In progress |
+| Evaluation questions and scores | `feat/evals` | Evaluation engineer | In progress |
+| Merge and test everything together | `migration/langgraph-aws` | Lead | To do |
+
+## Before the migration (measured on `master`, 13 December 2026)
+
+- Tests: 11 of 60 fail
+- Retries: 3 rounds with 3 queries make 1 real search
+- Saved papers are never searched
