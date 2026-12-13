@@ -1,0 +1,80 @@
+name: Deploy
+
+# Tests run on every push to master. The rest runs only while the repository variable
+# DEPLOY_ENABLED is "true", because the AWS system exists only around demo days.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time, and never stop one halfway.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  evaluate:
+    name: Evaluation gate
+    needs: checks
+    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+    steps:
+      - name: Warn when the gate cannot run
+        if: env.LLM_API_KEY == ''
+        run: |
+          echo "::warning title=Evaluation skipped::The secret LLM_API_KEY is missing. This version is released WITHOUT a quality check."
+          echo "**Evaluation skipped:** the secret LLM_API_KEY is missing." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.LLM_API_KEY != ''
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: env.LLM_API_KEY != ''
+        with:
+          python-version: "3.11"
+      - name: Stop the release if the score is too low
+        if: env.LLM_API_KEY != ''
+        run: uv run --locked python -m evals.run --gate
+
+  deploy:
+    name: Build and deploy
+    needs: evaluate
+    runs-on: ubuntu-24.04-arm # builds the ARM64 image without emulation
+    timeout-minutes: 45
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived AWS session, no stored key
+    env:
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-west-3' }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Build and push, unless this commit already has an image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/research-agent
+        run: |
+          if aws ecr describe-images --repository-name research-agent \
+            --image-ids imageTag="$TAG" > /dev/null 2>&1; then
+            echo "Image $TAG already exists."
+          else
+            docker build --tag "$IMAGE:$TAG" .
+            docker push "$IMAGE:$TAG"
+          fi
+      - run: ./infra/deploy.sh "$TAG"

@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (ignored by git) and edit. Never write an API key here.
+budget_email      = "you@example.com"
+github_repository = "your-github-name/search_agent"
+weaviate_url      = "https://your-cluster.weaviate.cloud"
+
+# List only the optional keys that you stored in the secret:
+# optional_secrets = ["LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"]
