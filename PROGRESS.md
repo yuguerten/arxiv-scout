@@ -11,7 +11,7 @@ The design is in `docs/system_design_3_aws_target.png` and `docs/system_design_4
 | Agent: clarify, plan, search, grade, write | `feat/langgraph-agent` | AI engineer | In progress |
 | Library: S3, Weaviate, embeddings, indexer | `feat/retrieval` | Data engineer | Merged; tested with real Albert embeddings and local Weaviate, not with the cloud |
 | API, state, tracing, Docker image | `feat/api` | Backend engineer | Merged; tested with a fake graph and fake AWS only |
-| AWS: Terraform, CI and deploy | `feat/aws-infra` | AWS architect | In progress |
+| AWS: Terraform, CI and deploy | `feat/aws-infra` | AWS architect | Merged; checked with Terraform tests, nothing created on AWS |
 | Evaluation questions and scores | `feat/evals` | Evaluation engineer | Merged; not run on the real agent yet, labels need your review |
 | Merge and test everything together | `migration/langgraph-aws` | Lead | To do |
 
