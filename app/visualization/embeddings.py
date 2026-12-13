@@ -10,51 +10,35 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.decomposition import PCA
-from sqlalchemy import select
 
-from app.storage.postgres import PaperRecord, PostgresPaperStore
+from app.models import PaperCandidate
 
 
-def project_embeddings(papers: Sequence[PaperRecord]) -> np.ndarray:
-    """Project stored vectors to two dimensions with a deterministic PCA."""
+def project_embeddings(embeddings: Sequence[Sequence[float]]) -> np.ndarray:
+    """Project vectors to two dimensions with a deterministic PCA."""
 
-    if not papers:
-        raise ValueError("No papers with stored embeddings were found")
+    if not len(embeddings):
+        raise ValueError("No papers to plot")
 
-    vectors = np.asarray([paper.embedding for paper in papers], dtype=np.float32)
+    vectors = np.asarray(embeddings, dtype=np.float32)
     if vectors.ndim != 2 or vectors.shape[1] < 2:
-        raise ValueError("Stored embeddings must contain at least two dimensions")
+        raise ValueError("Embeddings must contain at least two dimensions")
     if len(vectors) == 1:
         return np.zeros((1, 2), dtype=np.float32)
     return PCA(n_components=2, random_state=42).fit_transform(vectors)
 
 
-async def load_embedded_papers(database_url: str | None = None) -> list[PaperRecord]:
-    """Load papers and vectors directly from PostgreSQL."""
-
-    store = PostgresPaperStore(database_url)
-    try:
-        async with store.sessions() as session:
-            result = await session.execute(
-                select(PaperRecord)
-                .where(PaperRecord.embedding.is_not(None))
-                .order_by(PaperRecord.final_score.desc(), PaperRecord.arxiv_id)
-            )
-            return list(result.scalars().all())
-    finally:
-        await store.close()
-
-
 def save_embedding_plot(
-    papers: Sequence[PaperRecord],
+    papers: Sequence[PaperCandidate],
+    embeddings: Sequence[Sequence[float]],
     output_path: str | Path,
 ) -> Path:
-    """Save a labelled PNG of the stored paper embeddings."""
+    """Save a labelled PNG with one point per paper."""
 
-    if not papers:
-        raise ValueError("No papers with stored embeddings were found")
+    if len(papers) != len(embeddings):
+        raise ValueError("Each paper needs exactly one embedding")
 
-    coordinates = project_embeddings(papers)
+    coordinates = project_embeddings(embeddings)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
     scores = np.asarray([paper.final_score for paper in papers], dtype=float)
