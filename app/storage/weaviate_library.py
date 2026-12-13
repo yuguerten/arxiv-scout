@@ -84,6 +84,12 @@ class WeaviateLibrary:
         return cls(build_client(settings), settings.weaviate_collection, embeddings)
 
     async def search(self, query: str, limit: int = 10) -> list[Passage]:
+        """Scores only rank the results of one query.
+
+        Weaviate rescales them each time, so the best passage of an off-topic
+        query also scores high. Never use them as a relevance threshold.
+        """
+
         collection = await self._open()
         result = await collection.query.hybrid(
             query,
