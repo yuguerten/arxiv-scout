@@ -40,3 +40,30 @@ def test_citations_decide_between_equally_relevant_papers() -> None:
 
 def test_ranking_nothing_returns_nothing() -> None:
     assert rank_papers([], {}, as_of=TODAY) == []
+
+
+def test_old_famous_paper_beats_a_new_one_unless_recent_work_is_asked() -> None:
+    papers = [
+        make_paper("new", published_at=date(2025, 12, 1), citation_count=3),
+        make_paper("famous", published_at=date(2021, 6, 1), citation_count=9000),
+    ]
+    scores = {"new": 0.9, "famous": 0.9}
+
+    usual = rank_papers(papers, scores, as_of=TODAY)
+    recent = rank_papers(papers, scores, as_of=TODAY, prefer_recent=True)
+
+    assert usual[0].arxiv_id == "famous"
+    assert recent[0].arxiv_id == "new"
+
+
+def test_well_known_paper_wins_a_tie_when_citation_counts_are_missing() -> None:
+    papers = [
+        make_paper("new", published_at=date(2025, 12, 1), citation_count=None),
+        make_paper("famous", published_at=date(2021, 6, 1), citation_count=None),
+    ]
+
+    result = rank_papers(
+        papers, {"new": 0.9, "famous": 0.9}, as_of=TODAY, well_known=["famous"]
+    )
+
+    assert result[0].arxiv_id == "famous"

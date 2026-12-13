@@ -23,7 +23,8 @@ needs no clarification, and "any" or "I don't know" is a final answer. Never ask
 something that was already answered. Write the question in the user's language.
 
 In every case, write `refined_question`: one self-contained sentence in English with
-the user's question and answers, without adding anything the user did not say.
+the user's question and answers, without adding anything the user did not say. Set `prefer_recent` to true only when the
+user asks for recent, new or latest work.
 
 {UNTRUSTED}"""
 
@@ -35,7 +36,12 @@ to five English keywords. You may quote phrases and join them with AND, for exam
 "knowledge distillation" AND "vision language models". Do not use OR, dates, or
 words such as "recent" or "paper". Every term must match, so shorter finds more.
 
-Never repeat a tried query. When there are gaps, aim at them. Use the rejected
+In `well_known_papers`, list up to eight papers that experts cite first on this
+question: the original work and the main methods, on any date. Give exact titles, only
+when you are sure the paper exists. Each title is checked on arXiv. Return an empty list
+when you know none.
+
+Never repeat a tried query or title. When there are gaps, aim at them. Use the rejected
 papers to see which wording led to the wrong topic.
 
 {UNTRUSTED}"""

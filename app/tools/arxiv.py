@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from datetime import date
 
 import httpx
@@ -47,6 +48,7 @@ _STOPWORDS = {
 }
 
 _MIN_INTERVAL_SECONDS = 3.5  # arXiv asks for one request every three seconds
+_MAX_TITLE_RESULTS = 100  # a short title also matches many other papers
 _MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
 
@@ -110,6 +112,17 @@ def build_arxiv_query(query: str) -> str:
     if not clauses:
         raise ValueError("arXiv query must contain at least one searchable term")
     return " AND ".join(clauses)
+
+
+def _title_key(title: str) -> str:
+    return " ".join(re.findall(r"\w+", title.casefold()))
+
+
+def _has_title(paper: PaperCandidate, wanted: set[str]) -> bool:
+    """Compare whole titles, or the name before the colon ("Toolformer: ...")."""
+
+    name = paper.title.split(":")[0]
+    return _title_key(paper.title) in wanted or _title_key(name) in wanted
 
 
 def without_version(arxiv_id: str) -> str:
@@ -186,8 +199,21 @@ class ArxivSource:
         self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
 
     async def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
+        return await self._fetch(build_arxiv_query(query), max_results)
+
+    async def find_titles(self, titles: Sequence[str]) -> list[PaperCandidate]:
+        """Look up every title in one request, to stay under the arXiv limit."""
+
+        wanted = {key for title in titles if (key := _title_key(title))}
+        if not wanted:
+            return []
+        query = " OR ".join(f'ti:"{key}"' for key in sorted(wanted))
+        papers = await self._fetch(query, _MAX_TITLE_RESULTS)
+        return [paper for paper in papers if _has_title(paper, wanted)]
+
+    async def _fetch(self, search_query: str, max_results: int) -> list[PaperCandidate]:
         params = {
-            "search_query": build_arxiv_query(query),
+            "search_query": search_query,
             "start": 0,
             "max_results": max_results,
             "sortBy": "relevance",

@@ -21,6 +21,10 @@ class PaperSource(Protocol):
         self, query: str, max_results: int = 10
     ) -> list[PaperCandidate]: ...
 
+    async def find_titles(self, titles: Sequence[str]) -> list[PaperCandidate]:
+        """Return the papers that really have these titles, and skip the others."""
+        ...
+
 
 class CitationSource(Protocol):
     async def enrich(self, papers: Sequence[PaperCandidate]) -> list[PaperCandidate]:

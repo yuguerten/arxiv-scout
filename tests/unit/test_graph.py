@@ -32,7 +32,8 @@ CONFIG = {"configurable": {"thread_id": "t1"}}
 
 def settings(**changes) -> Settings:
     return Settings(
-        _env_file=None, **({"max_papers": 2, "max_clarifying_questions": 2} | changes)
+        _env_file=None,
+        **({"max_papers": 2, "max_clarifying_questions": 2, "min_rounds": 1} | changes),
     )
 
 
@@ -493,3 +494,42 @@ async def test_paper_text_cannot_close_its_tag() -> None:
     assert prompt.count("</papers>") == 1
     data = prompt.split("<papers>")[1].removesuffix("</papers>")
     assert json.loads(data)[0]["abstract"] == attack
+
+
+async def test_well_known_papers_are_checked_and_invented_ones_dropped() -> None:
+    papers = FakePaperSource(
+        {"q1": [make_paper("2401.00001"), make_paper("2401.00002")]},
+        titles={"Famous Paper": make_paper("1701.00001v3")},
+    )
+    llm = script(
+        plan=[
+            {"queries": ["q1"], "well_known_papers": ["Famous Paper", "Invented Paper"]}
+        ]
+    )
+
+    result = await run(llm, papers=papers)
+
+    assert papers.requested_titles == ["Famous Paper", "Invented Paper"]
+    assert result["well_known"] == ["1701.00001"]
+    assert len(result["candidates"]) == 3
+    assert result["approved"][0].arxiv_id == "1701.00001"
+
+
+async def test_searches_again_even_with_enough_papers() -> None:
+    papers = FakePaperSource(
+        {
+            "q1": [make_paper("2401.00001"), make_paper("2401.00002")],
+            "q3": [make_paper("2401.00003")],
+        }
+    )
+    llm = script(
+        plan=[{"queries": ["q1"]}, {"queries": ["q3"]}],
+        grade=[grade_all(), grade_all()],
+        gaps=[{"gaps": []}],
+    )
+
+    result = await run(llm, settings(min_rounds=2), papers=papers)
+
+    assert result["round"] == 2
+    assert "2401.00003" in result["grades"]
+    assert result["status"] == "complete"

@@ -77,6 +77,7 @@ class Settings(BaseSettings):
     recent_days: int = 730
     enforce_recent_filter: bool = False
     max_papers: int = 5
+    min_rounds: int = 2  # one round misses too much, even with enough papers
     max_rounds: int = 3
     max_clarifying_questions: int = 2
     min_relevance_score: float = 0.35

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import date, timedelta
 
 from app.models import PaperCandidate
@@ -29,9 +29,19 @@ def recent_papers(
 
 
 def rank_papers(
-    papers: Sequence[PaperCandidate], relevance: Mapping[str, float], as_of: date
+    papers: Sequence[PaperCandidate],
+    relevance: Mapping[str, float],
+    as_of: date,
+    *,
+    prefer_recent: bool = False,
+    well_known: Collection[str] = (),
 ) -> list[PaperCandidate]:
-    """Sort papers by relevance first, then citations, freshness and metadata.
+    """Sort papers by relevance first, then by importance, or by date when asked.
+
+    Importance is the number of citations, plus a bonus for the papers the LLM named
+    as well known: citation counts are often missing. Dividing citations by age, or
+    adding points for a new paper, buries the original work on a topic, so both only
+    apply with `prefer_recent`.
 
     `relevance` holds the LLM's score by arXiv ID. It used to be the number of
     words shared with the query, which buried good papers that use other words.
@@ -42,7 +52,9 @@ def rank_papers(
     for paper in papers:
         age_years = max((as_of - paper.published_at).days / 365.25, 0.25)
         citations = max(paper.citation_count or 0, 0)
-        citation_values.append(math.log1p(citations) / age_years)
+        citation_values.append(
+            math.log1p(citations) / (age_years if prefer_recent else 1.0)
+        )
         freshness_values.append(1.0 / (1.0 + age_years))
 
     ranked: list[PaperCandidate] = []
@@ -53,6 +65,7 @@ def rank_papers(
         strict=True,
     ):
         relevance_score = relevance[paper.arxiv_id]
+        extra = freshness if prefer_recent else float(paper.arxiv_id in well_known)
         known = (paper.abstract, paper.authors, paper.pdf_url, paper.citation_source)
         metadata = sum(bool(value) for value in known) / len(known)
         ranked.append(
@@ -65,7 +78,7 @@ def rank_papers(
                     "final_score": (
                         0.55 * relevance_score
                         + 0.20 * citation
-                        + 0.15 * freshness
+                        + 0.15 * extra
                         + 0.10 * metadata
                     ),
                 }

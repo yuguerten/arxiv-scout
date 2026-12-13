@@ -63,8 +63,14 @@ class FakeChatModel(BaseChatModel):
 
 
 class FakePaperSource:
-    def __init__(self, results: dict[str, list[PaperCandidate] | Exception]) -> None:
+    def __init__(
+        self,
+        results: dict[str, list[PaperCandidate] | Exception],
+        titles: dict[str, PaperCandidate] | None = None,
+    ) -> None:
         self.results = results
+        self.titles = titles or {}
+        self.requested_titles: list[str] = []
         self.queries: list[str] = []
 
     async def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
@@ -73,6 +79,10 @@ class FakePaperSource:
         if isinstance(result, Exception):
             raise result
         return result[:max_results]
+
+    async def find_titles(self, titles: Sequence[str]) -> list[PaperCandidate]:
+        self.requested_titles += titles
+        return [self.titles[title] for title in titles if title in self.titles]
 
 
 class FakeCitationSource:

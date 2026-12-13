@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 QUERIES_PER_ROUND = 3
+TITLES_PER_ROUND = 8
 PAPERS_PER_QUERY = 10
 PASSAGES_PER_QUERY = 5
 PASSAGES_PER_PAPER = 3  # keeps prompts and checkpoints small
@@ -45,10 +46,12 @@ class ClarifyDecision(BaseModel):
     needs_question: bool
     question: str = ""
     refined_question: str = Field(min_length=1)
+    prefer_recent: bool = False
 
 
 class QueryPlan(BaseModel):
     queries: list[str] = Field(min_length=1)
+    well_known_papers: list[str] = Field(default_factory=list)
 
 
 class GradeBatch(BaseModel):
@@ -70,8 +73,12 @@ class ResearchNodes:
         return {
             "clarifications": [],
             "refined_question": "",
+            "prefer_recent": False,
             "queries": [],
             "tried_queries": [],
+            "titles": [],
+            "tried_titles": [],
+            "well_known": [],
             "candidates": {},
             "passages": {},
             "grades": {},
@@ -115,7 +122,10 @@ class ResearchNodes:
                 "refined_question": " ".join([question, *answers]),
                 "warnings": _warn(state, f"Clarification skipped: {error}"),
             }
-        update: ResearchState = {"refined_question": decision.refined_question}
+        update: ResearchState = {
+            "refined_question": decision.refined_question,
+            "prefer_recent": decision.prefer_recent,
+        }
         if questions_left > 0 and decision.needs_question and decision.question:
             pending = Clarification(question=decision.question, answer="")
             update["clarifications"] = [*answered, pending]
@@ -154,41 +164,42 @@ class ResearchNodes:
                     prompts.PLAN,
                     as_data("question", state["refined_question"]),
                     as_data("tried_queries", tried),
+                    as_data("tried_titles", state["tried_titles"]),
                     as_data("gaps", state["gaps"]),
                     as_data("rejected_papers", rejected[-15:]),
                 ),
             )
             proposed = plan.queries
+            titles = plan.well_known_papers
         except NoAnswerError as error:
             warnings = _warn(state, f"Query planning failed: {error}")
             proposed = [state["refined_question"], *state["gaps"]]
+            titles = []
 
-        seen = {_query_key(query) for query in tried}
-        queries: list[str] = []
-        for query in proposed:
-            key = _query_key(query)
-            if key and key not in seen:
-                seen.add(key)
-                queries.append(query.strip())
-        queries = queries[:QUERIES_PER_ROUND]
-        if not queries:
+        queries = _only_new(proposed, tried)[:QUERIES_PER_ROUND]
+        titles = _only_new(titles, state["tried_titles"])[:TITLES_PER_ROUND]
+        found_something = bool(queries or titles)
+        if not found_something and not self._has_enough(state["approved"]):
             warnings = [*warnings, "Stopped early: no new query to try."]
         return {
             "queries": queries,
             "tried_queries": [*tried, *queries],
-            "round": state["round"] + (1 if queries else 0),
+            "titles": titles,
+            "tried_titles": [*state["tried_titles"], *titles],
+            "round": state["round"] + (1 if found_something else 0),
             "warnings": warnings,
         }
 
     def after_plan(self, state: ResearchState) -> str:
-        return "search" if state["queries"] else "write"
+        return "search" if state["queries"] or state["titles"] else "write"
 
     async def search(self, state: ResearchState) -> ResearchState:
-        """Run every query on arXiv and on the library, and collect new papers."""
+        """Run the queries on arXiv and the library, look up titles, keep new papers."""
 
         problems: list[str] = []
         queries = state["queries"]
-        from_arxiv, from_library = await asyncio.gather(
+        from_titles, from_arxiv, from_library = await asyncio.gather(
+            self._find_titles(state["titles"], problems),
             asyncio.gather(
                 *(
                     _attempt(
@@ -215,7 +226,7 @@ class ResearchNodes:
 
         known = state["candidates"]
         new: dict[str, PaperCandidate] = {}
-        for paper in (paper for papers in from_arxiv for paper in papers):
+        for paper in (p for papers in (from_titles, *from_arxiv) for p in papers):
             arxiv_id = without_version(paper.arxiv_id)
             if arxiv_id not in known and arxiv_id not in new:
                 new[arxiv_id] = paper.model_copy(update={"arxiv_id": arxiv_id})
@@ -232,10 +243,26 @@ class ResearchNodes:
         candidates = {**known, **new}
         return {
             "candidates": candidates,
+            "well_known": [
+                *state["well_known"],
+                *(without_version(paper.arxiv_id) for paper in from_titles),
+            ],
             "passages": {key: passages[key] for key in passages if key in candidates},
             "new_papers_per_round": [*state["new_papers_per_round"], len(new)],
             "warnings": _warn(state, *problems),
         }
+
+    async def _find_titles(
+        self, titles: Sequence[str], problems: list[str]
+    ) -> list[PaperCandidate]:
+        if not titles:
+            return []
+        return await _attempt(
+            self._deps.papers.find_titles(titles),
+            [],
+            "Looking up well-known papers failed",
+            problems,
+        )
 
     async def _add_citations(
         self, papers: dict[str, PaperCandidate], problems: list[str]
@@ -309,22 +336,26 @@ class ResearchNodes:
         if ungraded:
             problems.append(f"Round {state['round']}: {ungraded} papers not graded")
 
-        approved = self._approved(state["candidates"], grades)
+        approved = self._approved(state, grades)
         update: ResearchState = {"grades": grades, "approved": approved, "gaps": []}
-        if not self._is_finished(len(approved), state["round"]):
+        if not self._is_finished(approved, state["round"]):
             update["gaps"] = await self._find_gaps(state, approved, problems)
         update["warnings"] = _warn(state, *problems)
         return update
 
     def after_grade(self, state: ResearchState) -> str:
-        finished = self._is_finished(len(state["approved"]), state["round"])
+        finished = self._is_finished(state["approved"], state["round"])
         return "write" if finished else "plan"
 
-    def _is_finished(self, approved_count: int, round_number: int) -> bool:
-        return (
-            approved_count >= self._settings.max_papers
-            or round_number >= self._settings.max_rounds
-        )
+    def _has_enough(self, approved: Sequence[PaperCandidate]) -> bool:
+        return len(approved) >= self._settings.max_papers
+
+    def _is_finished(
+        self, approved: Sequence[PaperCandidate], round_number: int
+    ) -> bool:
+        if round_number >= self._settings.max_rounds:
+            return True
+        return round_number >= self._settings.min_rounds and self._has_enough(approved)
 
     def _rule_problem(
         self, paper: PaperCandidate, passages: Sequence[Passage]
@@ -381,13 +412,15 @@ class ResearchNodes:
         return grade.relevant and grade.score >= self._settings.min_relevance_score
 
     def _approved(
-        self, candidates: dict[str, PaperCandidate], grades: dict[str, PaperGrade]
+        self, state: ResearchState, grades: dict[str, PaperGrade]
     ) -> list[PaperCandidate]:
         good = {key: grade for key, grade in grades.items() if self._is_approved(grade)}
         ranked = rank_papers(
-            [candidates[arxiv_id] for arxiv_id in good],
+            [state["candidates"][arxiv_id] for arxiv_id in good],
             {arxiv_id: grade.score for arxiv_id, grade in good.items()},
             date.today(),
+            prefer_recent=state["prefer_recent"],
+            well_known=state["well_known"],
         )
         return [
             paper.model_copy(
@@ -449,7 +482,7 @@ class ResearchNodes:
             f"- [{c.number}] {c.title}. arXiv:{c.arxiv_id}. {c.url}" for c in citations
         )
         await self._save(state, problems)
-        enough = len(approved) >= self._settings.max_papers
+        enough = self._has_enough(approved)
         return {
             "report": f"{report}\n\n## References\n\n{references}",
             "citations": citations,
@@ -572,6 +605,17 @@ def _query_key(query: str) -> frozenset[str]:
     """Same words in another order or case is the same query."""
 
     return frozenset(re.findall(r"\w+", query.casefold())) - {"and", "or"}
+
+
+def _only_new(proposed: Sequence[str], tried: Sequence[str]) -> list[str]:
+    seen = {_query_key(text) for text in tried}
+    new: list[str] = []
+    for text in proposed:
+        key = _query_key(text)
+        if key and key not in seen:
+            seen.add(key)
+            new.append(text.strip())
+    return new
 
 
 def _merge_passages(

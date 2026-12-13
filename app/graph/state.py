@@ -34,8 +34,12 @@ class ResearchState(TypedDict, total=False):
     question: str
     clarifications: list[Clarification]
     refined_question: str
+    prefer_recent: bool  # the user asked for recent work
     queries: list[str]  # queries of the current round
     tried_queries: list[str]  # every query so far; a round never repeats one
+    titles: list[str]  # well-known papers to look up in the current round
+    tried_titles: list[str]
+    well_known: list[str]  # arXiv IDs of the titles that really exist
     candidates: dict[str, PaperCandidate]  # by arXiv ID without version
     passages: dict[str, list[Passage]]  # library passages by arXiv ID
     grades: dict[str, PaperGrade]

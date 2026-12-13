@@ -119,3 +119,37 @@ async def test_recent_filter_is_optional(monkeypatch, enforced, expected) -> Non
     source = ArxivSource(Settings(_env_file=None, enforce_recent_filter=enforced))
 
     assert len(await source.search("old topic")) == expected
+
+
+async def test_find_titles_uses_one_request_and_keeps_only_real_matches(
+    monkeypatch,
+) -> None:
+    sent: list[str] = []
+
+    async def fake_request(client, method, url, **kwargs):
+        sent.append(kwargs["params"]["search_query"])
+        titles = [
+            "Toolformer: Language Models Can Teach Themselves to Use Tools",
+            "Consistency Models",
+            "Phased Consistency Models",
+        ]
+        entries = "".join(
+            f"<entry><id>http://arxiv.org/abs/2301.0000{n}v1</id><title>{title}</title>"
+            "<published>2023-01-01T00:00:00Z</published></entry>"
+            for n, title in enumerate(titles)
+        )
+        text = f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'
+        return httpx.Response(200, request=httpx.Request(method, url), text=text)
+
+    monkeypatch.setattr("app.tools.arxiv.request_with_retries", fake_request)
+    source = ArxivSource(Settings(_env_file=None))
+
+    papers = await source.find_titles(["Toolformer", "Consistency models", "Invented"])
+
+    assert [paper.title.split(":")[0] for paper in papers] == [
+        "Toolformer",
+        "Consistency Models",
+    ]
+    assert sent == ['ti:"consistency models" OR ti:"invented" OR ti:"toolformer"']
+    assert await source.find_titles([]) == []
+    assert len(sent) == 1

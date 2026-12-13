@@ -33,6 +33,10 @@ FULL_STATE: ResearchState = {
     "refined_question": "q, this",
     "queries": ["a"],
     "tried_queries": ["a"],
+    "prefer_recent": True,
+    "titles": ["LoRA"],
+    "tried_titles": ["LoRA"],
+    "well_known": ["2106.09685"],
     "candidates": {PAPER.arxiv_id: PAPER},
     "passages": {PAPER.arxiv_id: [PASSAGE]},
     "grades": {

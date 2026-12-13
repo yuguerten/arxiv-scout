@@ -16,14 +16,14 @@ and has not been run yet.
 ```text
 clarify -> plan -> search -> grade -> write
               ^                |
-              +---- gaps ------+   up to 3 rounds
+              +---- gaps ------+   2 or 3 rounds
 ```
 
 | Step | What it does |
 |---|---|
 | clarify | Asks at most a few questions, and waits for your answer |
-| plan | Writes up to 3 new searches, aimed at what is still missing |
-| search | Calls the arXiv API and the library of saved papers, adds citation counts |
+| plan | Writes up to 3 new searches, and names well-known papers to look up |
+| search | Calls the arXiv API and the library of saved papers. A named paper that arXiv does not have is dropped |
 | grade | The LLM gives each paper a relevance score and a reason |
 | write | Writes the report, then code checks that every citation number is a real paper |
 
