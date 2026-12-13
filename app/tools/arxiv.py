@@ -47,7 +47,7 @@ _STOPWORDS = {
 }
 
 _MIN_INTERVAL_SECONDS = 3.5  # arXiv asks for one request every three seconds
-_MAX_ABSTRACT_CHARS = 1600
+_MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
 
 def build_arxiv_query(query: str) -> str:
