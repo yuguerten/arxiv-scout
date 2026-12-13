@@ -64,3 +64,8 @@ kept none.
   and asks again in the next round for the counts still missing.
 - Checked with 3 real questions: all 15 papers kept were inside the period, when there
   was one, and had a citation count. The 24 questions have not been run again.
+
+## Cloud services (same day)
+
+Weaviate Cloud and Langfuse Cloud both work from a laptop. One real question took 147
+seconds, saved 5 papers (218 passages) in Weaviate Cloud, and every step was traced.
