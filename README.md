@@ -1,68 +1,87 @@
-# Agentic Literature Researcher
+# Literature research agent
 
-A Google ADK and LiteLLM research workflow that asks clarification questions,
-searches recent arXiv papers, enriches them with Semantic Scholar citations,
-stores metadata and embeddings in PostgreSQL/pgvector, and produces a cited
-five-paper synthesis.
+Ask a research question and get a short report that cites real arXiv papers.
 
-## Architecture
+The agent asks you a question first when yours is too vague. Then it searches, checks
+which papers are relevant, and searches again for what is missing. The papers it keeps
+are saved and indexed, so later questions can use their full text.
+
+Built with LangGraph, FastAPI and Weaviate. The AWS deployment is written in Terraform
+and has not been run yet.
+
+## How it works
+
+![System design](docs/system_design_3_aws_target.png)
 
 ```text
-User
-  -> Clarifier (one question per turn)
-  -> Dispatcher (structured intent and search queries)
-  -> Researcher -> Critic (maximum 3 iterations)
-  -> Dispatcher -> Synthesizer -> Report
+clarify -> plan -> search -> grade -> write
+              ^                |
+              +---- gaps ------+   up to 3 rounds
 ```
 
-The researcher can optionally apply a configured rolling date filter before ranking;
-ranking combines relevance, age-adjusted citation impact, freshness, and metadata
-quality. The critic performs deterministic checks before its semantic review.
+| Step | What it does |
+|---|---|
+| clarify | Asks at most a few questions, and waits for your answer |
+| plan | Writes up to 3 new searches, aimed at what is still missing |
+| search | Calls the arXiv API and the library of saved papers, adds citation counts |
+| grade | The LLM gives each paper a relevance score and a reason |
+| write | Writes the report, then code checks that every citation number is a real paper |
 
-## Setup
+The code checks citation numbers. It does not check that a paper supports the sentence
+that cites it, so read the paper before you rely on a claim.
+
+## Run it on your machine
+
+You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/) and a key for an LLM API that
+follows the OpenAI format. The default is DeepSeek through the Albert API.
 
 ```bash
 uv sync
-cp .env.example .env
-docker compose up -d postgres
+cp .env.example .env        # then set LLM_API_KEY
+uv run uvicorn --factory app.api.main:create_app
 ```
 
-The default LLM provider is OpenRouter with Nemotron. Export the key before
-starting ADK, or place it in `.env`:
+Open http://localhost:8000.
+
+By default everything stays in memory or in `.data/`. To keep the library between
+restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:
 
 ```bash
-export OPENROUTER_API_KEY="sk-or-v1-your-key"
-uv run adk web
+docker compose up -d
 ```
 
-Embeddings use OpenRouter by default with NVIDIA's multimodal embedding model.
-Set `OPENROUTER_API_KEY` before starting ADK. The model returns 2048-dimensional
-vectors; if switching from the previous LM Studio setup, recreate the local
-`papers` table so its pgvector column uses the new dimension.
-Set `SEMANTIC_SCHOLAR_API_KEY` when available; the API can be used without a key
-at lower rate limits.
+## Local and AWS versions
 
-Run the ADK playground from the repository root:
+The same code runs in both places. `.env` chooses each part, and `app/factory.py`
+connects them.
 
-```bash
-uv run adk web
-```
+| Need | On your machine | On AWS |
+|---|---|---|
+| State of each run | memory | DynamoDB |
+| PDFs and paper details | `.data/` | S3 |
+| Search by meaning | Weaviate in Docker, or memory | Weaviate Cloud |
+| Indexing | background task | separate ECS task |
 
-## Verification
+See [docs/deploy.md](docs/deploy.md) for the deployment steps and the cost.
+
+## Tests and evaluation
 
 ```bash
 uv run pytest
-uv run ruff check .
-uv run ruff format --check .
+uv run ruff check . && uv run ruff format --check .
+uv run python -m evals.run --limit 3 --allow-missing-baseline
 ```
 
-The external API and PostgreSQL tools are isolated from the unit tests. Add
-integration tests with mocked HTTP responses before enabling live end-to-end runs.
+Tests need no network. The evaluation calls the real LLM and arXiv.
+[docs/evaluation.md](docs/evaluation.md) explains the questions and the scores.
 
-### PostgreSQL / pgvector
+## Where things are
 
-The database must have the pgvector server extension installed. The application enables it automatically with `CREATE EXTENSION IF NOT EXISTS vector` before creating the papers table. If the database user cannot create extensions, run this once as a PostgreSQL administrator:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-```
+| Folder | Content |
+|---|---|
+| `app/graph/` | The agent: steps, prompts, state |
+| `app/tools/` | arXiv and Semantic Scholar APIs |
+| `app/storage/`, `app/indexing/` | Saved papers, library, PDF indexing |
+| `app/api/` | Web API and page |
+| `evals/` | Evaluation |
+| `infra/` | Terraform |
