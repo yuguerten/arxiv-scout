@@ -1,13 +1,18 @@
-from types import SimpleNamespace
-
 import httpx
+import pytest
 
-from app.tools.arxiv import build_arxiv_query, parse_arxiv_feed, search_arxiv
-from app.tools.semantic_scholar import _without_arxiv_version
+from app.config import Settings
+from app.tools.arxiv import (
+    ArxivSource,
+    build_arxiv_query,
+    parse_arxiv_feed,
+    without_version,
+)
 
 
-def test_semantic_scholar_ids_drop_arxiv_version_suffix() -> None:
-    assert _without_arxiv_version("2607.28611v1") == "2607.28611"
+def test_without_version() -> None:
+    assert without_version("2607.28611v1") == "2607.28611"
+    assert without_version("math/0211159") == "math/0211159"
 
 
 def test_build_arxiv_query_splits_natural_language_terms() -> None:
@@ -69,31 +74,48 @@ def test_build_arxiv_query_adds_generic_singular_fallbacks() -> None:
     assert "ti:network" in query
 
 
-async def test_search_uses_session_plan_instead_of_model_query(monkeypatch) -> None:
-    captured = {}
+def test_build_arxiv_query_keeps_mixed_case_names_whole() -> None:
+    assert "ti:lora" in build_arxiv_query("LoRA training")
+
+
+async def test_three_different_queries_make_three_requests(monkeypatch) -> None:
+    """Regression: the old tool replaced each query with a stored one, and its
+    cache answered, so three rounds made one real search."""
+
+    sent: list[dict] = []
 
     async def fake_request(client, method, url, **kwargs):
-        captured.update(kwargs)
-        request = httpx.Request(method, url)
+        sent.append(kwargs["params"])
         return httpx.Response(
             200,
-            request=request,
+            request=httpx.Request(method, url),
             text='<feed xmlns="http://www.w3.org/2005/Atom" />',
         )
 
     monkeypatch.setattr("app.tools.arxiv.request_with_retries", fake_request)
-    context = SimpleNamespace(
-        state={
-            "search_queries": ["agentic systems monitoring"],
-            "arxiv_search_calls": 0,
-        }
-    )
+    monkeypatch.setattr("app.tools.arxiv._MIN_INTERVAL_SECONDS", 0.0)
+    source = ArxivSource(Settings(_env_file=None))
+    queries = ["graph networks", "protein folding", "urban heat"]
 
-    await search_arxiv("machine learning healthcare", tool_context=context)
+    for query in queries:
+        await source.search(query)
 
-    assert captured["params"]["search_query"] == build_arxiv_query(
-        "agentic systems monitoring"
-    )
-    assert captured["params"]["sortBy"] == "relevance"
-    assert captured["params"]["max_results"] == 10
-    assert context.state["active_search_query"] == "agentic systems monitoring"
+    assert [params["search_query"] for params in sent] == [
+        build_arxiv_query(query) for query in queries
+    ]
+    assert sent[0]["sortBy"] == "relevance"
+    assert sent[0]["max_results"] == 10
+
+
+@pytest.mark.parametrize(("enforced", "expected"), [(False, 1), (True, 0)])
+async def test_recent_filter_is_optional(monkeypatch, enforced, expected) -> None:
+    async def fake_request(client, method, url, **kwargs):
+        text = """<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+          <id>http://arxiv.org/abs/1001.00001v1</id><title>Old</title>
+          <published>2010-01-01T00:00:00Z</published></entry></feed>"""
+        return httpx.Response(200, request=httpx.Request(method, url), text=text)
+
+    monkeypatch.setattr("app.tools.arxiv.request_with_retries", fake_request)
+    source = ArxivSource(Settings(_env_file=None, enforce_recent_filter=enforced))
+
+    assert len(await source.search("old topic")) == expected
