@@ -12,7 +12,7 @@ The design is in `docs/system_design_3_aws_target.png` and `docs/system_design_4
 | Library: S3, Weaviate, embeddings, indexer | `feat/retrieval` | Data engineer | In progress |
 | API, state, tracing, Docker image | `feat/api` | Backend engineer | In progress |
 | AWS: Terraform, CI and deploy | `feat/aws-infra` | AWS architect | In progress |
-| Evaluation questions and scores | `feat/evals` | Evaluation engineer | In progress |
+| Evaluation questions and scores | `feat/evals` | Evaluation engineer | Merged; not run on the real agent yet, labels need your review |
 | Merge and test everything together | `migration/langgraph-aws` | Lead | To do |
 
 ## Before the migration (measured on `master`, 13 December 2026)
