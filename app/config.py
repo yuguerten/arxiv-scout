@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,14 +12,20 @@ class Settings(BaseSettings):
     """
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        populate_by_name=True,
     )
 
     # LLM: any OpenAI-compatible endpoint. Albert API serves DeepSeek.
     llm_base_url: str = "https://albert.api.etalab.gouv.fr/v1"
-    llm_api_key: SecretStr | None = None
-    llm_model: str = "deepseek-ai/DeepSeek-V4-Flash-0731"
-    llm_fallback_model: str | None = "openai/gpt-oss-120b"
+    llm_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("LLM_API_KEY", "ALBERT_API_KEY")
+    )
+    llm_model: str = "deepseek-v4-flash-0731"
+    llm_fallback_model: str | None = "gpt-oss-120b"
     llm_temperature: float = 0.0
     llm_max_tokens: int = 8192
     llm_timeout_seconds: float = 120.0
@@ -27,7 +33,7 @@ class Settings(BaseSettings):
     # Embeddings. The key falls back to `llm_api_key` when empty.
     embedding_base_url: str = "https://albert.api.etalab.gouv.fr/v1"
     embedding_api_key: SecretStr | None = None
-    embedding_model: str = "BAAI/bge-m3"
+    embedding_model: str = "bge-m3"
     embedding_dimensions: int = 1024
 
     # Paper APIs
