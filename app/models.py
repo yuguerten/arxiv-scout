@@ -3,23 +3,29 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
-class ResearchIntent(BaseModel):
-    """Structured intent accumulated during the clarification conversation."""
+class Period(BaseModel):
+    """Publication dates the user asked for. Both ends are included."""
 
-    original_question: str
-    clarified_question: str | None = None
-    core_concepts: list[str] = Field(default_factory=list)
-    refinement_concepts: list[str] = Field(default_factory=list)
-    keywords: list[str] = Field(default_factory=list)
-    search_queries: list[str] = Field(default_factory=list)
-    inclusion_criteria: list[str] = Field(default_factory=list)
-    exclusion_criteria: list[str] = Field(default_factory=list)
-    start_date: date | None = None
-    end_date: date | None = None
-    target_paper_count: int = 5
+    start: date | None = None
+    end: date | None = None
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Period:
+        if self.start and self.end and self.start > self.end:
+            raise ValueError("start must not be after end")
+        return self
+
+    def __contains__(self, day: date) -> bool:
+        return (self.start or date.min) <= day <= (self.end or date.max)
+
+    def __bool__(self) -> bool:
+        return bool(self.start or self.end)
+
+    def __str__(self) -> str:
+        return f"{self.start or 'any date'} to {self.end or 'today'}"
 
 
 class PaperCandidate(BaseModel):
@@ -51,26 +57,13 @@ class PaperCandidate(BaseModel):
     critic_reasons: list[str] = Field(default_factory=list)
 
 
-class CriticDecision(BaseModel):
+class Passage(BaseModel):
+    """A piece of a saved paper, as found in the library."""
+
     arxiv_id: str
-    status: Literal["approved", "rejected"]
-    relevance_score: float
-    reasons: list[str] = Field(default_factory=list)
-
-
-class ResearchState(BaseModel):
-    """Serializable state shared by the dispatcher, loop, and synthesizer."""
-
-    original_question: str
-    clarification_question: str | None = None
-    clarification_answers: list[str] = Field(default_factory=list)
-    intent: ResearchIntent | None = None
-    search_queries: list[str] = Field(default_factory=list)
-    candidates: list[PaperCandidate] = Field(default_factory=list)
-    ranked_papers: list[PaperCandidate] = Field(default_factory=list)
-    critic_decisions: list[CriticDecision] = Field(default_factory=list)
-    approved_papers: list[PaperCandidate] = Field(default_factory=list)
-    iteration: int = 0
-    max_iterations: int = 3
-    loop_complete: bool = False
-    report: str | None = None
+    title: str
+    text: str
+    index: int = 0
+    url: str = ""
+    published_at: date | None = None
+    score: float = 0.0

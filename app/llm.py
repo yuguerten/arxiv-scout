@@ -1,0 +1,150 @@
+"""The chat model, and one helper to get validated JSON out of it."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from typing import Any, TypeVar, cast
+
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_openai import ChatOpenAI
+from openai import LengthFinishReasonError, RateLimitError
+from pydantic import BaseModel, ValidationError
+
+from app.config import Settings
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class NoAnswerError(Exception):
+    """No usable answer: invalid JSON twice, or a rate limit that did not clear.
+
+    The graph can go on without one answer, so it turns this into a warning. Other
+    errors, such as a wrong key or an outage, are not converted and stop the run.
+    """
+
+
+def build_chat_model(settings: Settings) -> BaseChatModel:
+    """Build the main model, with a second one that answers when the first fails."""
+
+    if settings.llm_api_key is None:
+        # Without this check the OpenAI client would silently pick up
+        # OPENAI_API_KEY and send it to another provider.
+        raise ValueError("set LLM_API_KEY or ALBERT_API_KEY")
+
+    def chat_model(name: str) -> ChatOpenAI:
+        return ChatOpenAI(
+            model=name,
+            base_url=settings.llm_base_url,
+            api_key=settings.llm_api_key,
+            temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
+            timeout=settings.llm_timeout_seconds,
+            max_retries=4,  # with backoff: Albert limits requests per minute
+            use_responses_api=False,
+        )
+
+    model = chat_model(settings.llm_model)
+    if not settings.llm_fallback_model:
+        return model
+    fallback = chat_model(settings.llm_fallback_model)
+    # LangChain's wrapper has the same `ainvoke` but is not a BaseChatModel
+    # subclass, hence the cast. The agent only ever calls `ainvoke`.
+    return cast(BaseChatModel, model.with_fallbacks([fallback]))
+
+
+async def ask_text(
+    llm: BaseChatModel, messages: Sequence[BaseMessage], **options: Any
+) -> str:
+    """Return the answer without the reasoning some models put before it."""
+
+    try:
+        reply = await llm.ainvoke(list(messages), **options)
+    except RateLimitError as error:  # after the client's own retries and fallback
+        raise NoAnswerError("LLM rate limit reached") from error
+    return _without_reasoning(reply.text)
+
+
+async def ask_structured(
+    llm: BaseChatModel, schema: type[T], messages: Sequence[BaseMessage]
+) -> T:
+    """Ask for JSON matching `schema`, and retry once with the validation error.
+
+    This replaces `with_structured_output`, which can force a function call: for
+    DeepSeek, Albert only documents `tool_choice="auto"`. Here the schema goes in
+    `response_format` and in the prompt, so a server that ignores the first still
+    gets the second. Each call goes through the fallback model. Give `schema` at
+    least one required field, otherwise any JSON object would be accepted.
+    """
+
+    conversation = _with_instructions(messages, schema)
+    response_format = {
+        "type": "json_schema",
+        "json_schema": {"name": schema.__name__, "schema": schema.model_json_schema()},
+    }
+    problem: Exception | None = None
+    for _ in range(2):
+        text = ""
+        try:
+            text = await ask_text(llm, conversation, response_format=response_format)
+            return _parse(text, schema)
+        except (ValueError, LengthFinishReasonError) as error:
+            problem = error
+            conversation += [
+                AIMessage(text or "(no answer)"),
+                HumanMessage(
+                    f"That answer is not valid: {error}\n"
+                    "Send the corrected JSON object only."
+                ),
+            ]
+    raise NoAnswerError(f"no valid {schema.__name__} after one retry") from problem
+
+
+def _with_instructions(
+    messages: Sequence[BaseMessage], schema: type[BaseModel]
+) -> list[BaseMessage]:
+    """Add the schema to the system message: some models accept only one."""
+
+    instructions = (
+        "Answer with one JSON object and nothing else. It must match this JSON "
+        f"schema:\n{json.dumps(schema.model_json_schema())}"
+    )
+    first, *rest = messages
+    if isinstance(first, SystemMessage):
+        return [SystemMessage(f"{first.text}\n\n{instructions}"), *rest]
+    return [SystemMessage(instructions), first, *rest]
+
+
+def _without_reasoning(text: str) -> str:
+    # Some servers drop the opening tag, so cut at the last closing one.
+    return re.split(r"</think(?:ing)?>", text)[-1].strip()
+
+
+def _parse(text: str, schema: type[T]) -> T:
+    """Validate the last matching JSON object: drafts come before the answer."""
+
+    error: ValueError = ValueError("no JSON object found")
+    for candidate in reversed(_json_objects(text)):
+        try:
+            return schema.model_validate(candidate)
+        except ValidationError as exc:
+            error = exc
+    raise error
+
+
+def _json_objects(text: str) -> list[dict]:
+    """Find JSON objects anywhere in the text, so code fences do not matter."""
+
+    decoder = json.JSONDecoder(strict=False)  # allow raw line breaks in strings
+    found: list[dict] = []
+    position = text.find("{")
+    while position != -1:
+        try:
+            value, end = decoder.raw_decode(text, position)
+            found.append(value)
+        except json.JSONDecodeError:
+            end = position + 1
+        position = text.find("{", end)
+    return found
