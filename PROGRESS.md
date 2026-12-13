@@ -55,3 +55,5 @@ these same questions. Reviewed labels and new questions are needed for a fair sc
 
 Still open: 28 expected papers were found but not kept. `tool-use` found all five and
 kept none. Citation counts are still mostly missing (Semantic Scholar rate limit).
+A period is not enforced either: a question about "the last year" ranks recent papers
+first, but 3 of the 5 papers kept were about 19 months old.
