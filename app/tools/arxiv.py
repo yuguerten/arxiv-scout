@@ -10,7 +10,7 @@ from datetime import date
 import httpx
 
 from app.config import Settings
-from app.models import PaperCandidate
+from app.models import PaperCandidate, Period
 from app.tools.http import RequestPacer, request_with_retries
 from app.tools.ranking import recent_papers
 
@@ -114,6 +114,14 @@ def build_arxiv_query(query: str) -> str:
     return " AND ".join(clauses)
 
 
+def _submitted(period: Period) -> str:
+    """arXiv keeps the date of the first version, like our `published_at`."""
+
+    start = f"{period.start:%Y%m%d}" if period.start else "19910101"
+    end = f"{period.end or date.today():%Y%m%d}"
+    return f"submittedDate:[{start}0000 TO {end}2359]"
+
+
 def _title_key(title: str) -> str:
     return " ".join(re.findall(r"\w+", title.casefold()))
 
@@ -198,8 +206,13 @@ class ArxivSource:
         self._settings = settings
         self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
 
-    async def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
-        return await self._fetch(build_arxiv_query(query), max_results)
+    async def search(
+        self, query: str, max_results: int = 10, period: Period | None = None
+    ) -> list[PaperCandidate]:
+        search_query = build_arxiv_query(query)
+        if period:
+            search_query = f"({search_query}) AND {_submitted(period)}"
+        return await self._fetch(search_query, max_results)
 
     async def find_titles(self, titles: Sequence[str]) -> list[PaperCandidate]:
         """Look up every title in one request, to stay under the arXiv limit."""

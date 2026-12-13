@@ -1,7 +1,10 @@
+from datetime import date
+
 import httpx
 import pytest
 
 from app.config import Settings
+from app.models import Period
 from app.tools.arxiv import (
     ArxivSource,
     build_arxiv_query,
@@ -153,3 +156,21 @@ async def test_find_titles_uses_one_request_and_keeps_only_real_matches(
     assert sent == ['ti:"consistency models" OR ti:"invented" OR ti:"toolformer"']
     assert await source.find_titles([]) == []
     assert len(sent) == 1
+
+
+async def test_search_sends_the_period_to_arxiv(monkeypatch) -> None:
+    sent: list[str] = []
+
+    async def fake_request(client, method, url, **kwargs):
+        sent.append(kwargs["params"]["search_query"])
+        text = '<feed xmlns="http://www.w3.org/2005/Atom"></feed>'
+        return httpx.Response(200, request=httpx.Request(method, url), text=text)
+
+    monkeypatch.setattr("app.tools.arxiv.request_with_retries", fake_request)
+    source = ArxivSource(Settings(_env_file=None))
+
+    await source.search("graphs", period=Period(end=date(2022, 12, 31)))
+    await source.search("graphs", period=Period())
+
+    assert sent[0].endswith(" AND submittedDate:[199101010000 TO 202212312359]")
+    assert "submittedDate" not in sent[1]

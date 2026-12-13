@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from app.checkpoints import open_checkpointer
 from app.config import Settings
 from app.graph.state import Citation, Clarification, PaperGrade, ResearchState
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 
 REGION = "eu-west-3"
 TABLE = "checkpoints-test"
@@ -33,6 +33,7 @@ FULL_STATE: ResearchState = {
     "refined_question": "q, this",
     "queries": ["a"],
     "tried_queries": ["a"],
+    "period": Period(start=date(2023, 1, 1)),
     "prefer_recent": True,
     "titles": ["LoRA"],
     "tried_titles": ["LoRA"],

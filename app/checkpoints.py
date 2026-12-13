@@ -38,7 +38,7 @@ from langgraph_checkpoint_aws import DynamoDBSaver
 
 from app.config import Settings
 from app.graph.state import Citation, Clarification, PaperGrade
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 
 S3_PREFIX = "checkpoints"
 SECONDS_PER_DAY = 86_400
@@ -46,7 +46,14 @@ SECONDS_PER_DAY = 86_400
 # The only project classes that may be rebuilt from stored bytes. Anything else comes
 # back as plain data, so someone who can write to the table cannot run code here.
 # A new Pydantic type in ResearchState must be added to this list.
-STATE_TYPES = (Citation, Clarification, PaperCandidate, PaperGrade, Passage)
+STATE_TYPES = (
+    Citation,
+    Clarification,
+    PaperCandidate,
+    PaperGrade,
+    Passage,
+    Period,
+)
 
 
 def open_checkpointer(settings: Settings) -> BaseCheckpointSaver:

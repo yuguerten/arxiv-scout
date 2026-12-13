@@ -54,6 +54,13 @@ so they tend to agree. The fixes were also chosen after reading the first result
 these same questions. Reviewed labels and new questions are needed for a fair score.
 
 Still open: 28 expected papers were found but not kept. `tool-use` found all five and
-kept none. Citation counts are still mostly missing (Semantic Scholar rate limit).
-A period is not enforced either: a question about "the last year" ranks recent papers
-first, but 3 of the 5 papers kept were about 19 months old.
+kept none.
+
+## Dates and citation counts (same day, after the second evaluation)
+
+- A period in the question ("the last year", "entre 2019 et 2021") now limits the arXiv
+  search, and the code rejects any paper outside it. The date is the first arXiv version.
+- Semantic Scholar often refuses calls without a key. The agent now tries up to 5 times,
+  and asks again in the next round for the counts still missing.
+- Checked with 3 real questions: all 15 papers kept were inside the period, when there
+  was one, and had a citation count. The 24 questions have not been run again.

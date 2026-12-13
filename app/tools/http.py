@@ -48,6 +48,7 @@ async def request_with_retries(
     url: str,
     *,
     retries: int = 3,
+    rate_limit_delay: float = 10.0,
     retry_statuses: set[int] | None = None,
     **kwargs: Any,
 ) -> httpx.Response:
@@ -71,7 +72,7 @@ async def request_with_retries(
             if retry_after is not None:
                 delay = retry_after
             elif response.status_code == 429:
-                delay = 10.0 * (attempt + 1)
+                delay = rate_limit_delay * (attempt + 1)
             else:
                 delay = 2**attempt
         except (httpx.TimeoutException, httpx.NetworkError) as exc:

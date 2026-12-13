@@ -24,7 +24,7 @@ from app.graph.citations import cited_numbers, normalize_citations, strip_citati
 from app.graph.prompts import as_data
 from app.graph.state import Citation, Clarification, PaperGrade, ResearchState
 from app.llm import NoAnswerError, ask_structured, ask_text
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 from app.ports import Deps
 from app.tools.arxiv import without_version
 from app.tools.ranking import rank_papers, recent_papers
@@ -47,6 +47,7 @@ class ClarifyDecision(BaseModel):
     question: str = ""
     refined_question: str = Field(min_length=1)
     prefer_recent: bool = False
+    period: Period = Field(default_factory=Period)
 
 
 class QueryPlan(BaseModel):
@@ -73,6 +74,7 @@ class ResearchNodes:
         return {
             "clarifications": [],
             "refined_question": "",
+            "period": Period(),
             "prefer_recent": False,
             "queries": [],
             "tried_queries": [],
@@ -103,10 +105,9 @@ class ResearchNodes:
         question = state["question"]
         answered = state["clarifications"]
         questions_left = self._settings.max_clarifying_questions - len(answered)
-        if questions_left <= 0 and not answered:
-            return {"refined_question": question}
 
         content = [
+            as_data("today", date.today()),
             as_data("question", question),
             as_data("clarifications", [item.model_dump() for item in answered]),
         ]
@@ -125,6 +126,7 @@ class ResearchNodes:
         update: ResearchState = {
             "refined_question": decision.refined_question,
             "prefer_recent": decision.prefer_recent,
+            "period": decision.period,
         }
         if questions_left > 0 and decision.needs_question and decision.question:
             pending = Clarification(question=decision.question, answer="")
@@ -163,6 +165,7 @@ class ResearchNodes:
                 _chat(
                     prompts.PLAN,
                     as_data("question", state["refined_question"]),
+                    as_data("period", str(state["period"] or "any date")),
                     as_data("tried_queries", tried),
                     as_data("tried_titles", state["tried_titles"]),
                     as_data("gaps", state["gaps"]),
@@ -203,7 +206,9 @@ class ResearchNodes:
             asyncio.gather(
                 *(
                     _attempt(
-                        self._deps.papers.search(query, PAPERS_PER_QUERY),
+                        self._deps.papers.search(
+                            query, PAPERS_PER_QUERY, state["period"]
+                        ),
                         [],
                         f"arXiv search failed for '{query}'",
                         problems,
@@ -239,8 +244,10 @@ class ResearchNodes:
                 if paper is not None:
                     new[arxiv_id] = paper
 
-        await self._add_citations(new, problems)
-        candidates = {**known, **new}
+        # Try again for the papers of earlier rounds that still have no count.
+        uncounted = {key: p for key, p in known.items() if not _has_count(p)}
+        counted = await self._add_citations({**new, **uncounted}, problems)
+        candidates = {**known, **new, **counted}
         return {
             "candidates": candidates,
             "well_known": [
@@ -266,9 +273,9 @@ class ResearchNodes:
 
     async def _add_citations(
         self, papers: dict[str, PaperCandidate], problems: list[str]
-    ) -> None:
+    ) -> dict[str, PaperCandidate]:
         if not papers:
-            return
+            return {}
         enriched = await _attempt(
             self._deps.citations.enrich(list(papers.values())),
             None,
@@ -276,11 +283,11 @@ class ResearchNodes:
             problems,
         )
         if enriched is None:
-            return
+            return {}
         # By contract a rate limit does not raise: the papers come back unchanged.
-        if not any(p.citation_retrieved_at or p.citation_count for p in enriched):
+        if not any(_has_count(paper) for paper in enriched):
             problems.append("Citation counts are missing (rate limit)")
-        papers.update({paper.arxiv_id: paper for paper in enriched})
+        return {paper.arxiv_id: paper for paper in enriched}
 
     async def _library_paper(
         self, passage: Passage, problems: list[str]
@@ -315,7 +322,9 @@ class ResearchNodes:
         for arxiv_id, paper in state["candidates"].items():
             if arxiv_id in grades:
                 continue
-            problem = self._rule_problem(paper, state["passages"].get(arxiv_id, []))
+            problem = self._rule_problem(
+                paper, state["passages"].get(arxiv_id, []), state["period"]
+            )
             if problem:
                 grades[arxiv_id] = PaperGrade(
                     arxiv_id=arxiv_id, relevant=False, score=0.0, reason=problem
@@ -358,7 +367,7 @@ class ResearchNodes:
         return round_number >= self._settings.min_rounds and self._has_enough(approved)
 
     def _rule_problem(
-        self, paper: PaperCandidate, passages: Sequence[Passage]
+        self, paper: PaperCandidate, passages: Sequence[Passage], period: Period
     ) -> str | None:
         """Reject what cannot be judged. Wording is never a reason to reject."""
 
@@ -366,6 +375,8 @@ class ResearchNodes:
             return "missing title"
         if not paper.abstract and not passages:
             return "missing abstract"
+        if paper.published_at not in period:
+            return "outside the requested period"
         if self._settings.enforce_recent_filter and not recent_papers(
             [paper], date.today(), self._settings.recent_days
         ):
@@ -607,6 +618,12 @@ def _query_key(query: str) -> frozenset[str]:
     return frozenset(re.findall(r"\w+", query.casefold())) - {"and", "or"}
 
 
+def _has_count(paper: PaperCandidate) -> bool:
+    """True once Semantic Scholar answered, even if it does not know the paper."""
+
+    return bool(paper.citation_retrieved_at or paper.citation_count)
+
+
 def _only_new(proposed: Sequence[str], tried: Sequence[str]) -> list[str]:
     seen = {_query_key(text) for text in tried}
     new: list[str] = []
@@ -649,6 +666,8 @@ def _nothing_found(state: ResearchState) -> str:
         f"Papers found: {found}. Papers graded: {graded}. Relevant enough: 0.",
         "Queries tried:\n" + "\n".join(f"- {q}" for q in state["tried_queries"]),
     ]
+    if state["period"]:
+        parts.append(f"Only papers published from {state['period']} were accepted.")
     if state["warnings"]:
         problems = "\n".join(f"- {warning}" for warning in state["warnings"])
         parts.append(f"Problems that may explain this result:\n{problems}")

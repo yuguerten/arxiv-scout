@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 from app.ports import Deps
 
 
@@ -72,9 +72,13 @@ class FakePaperSource:
         self.titles = titles or {}
         self.requested_titles: list[str] = []
         self.queries: list[str] = []
+        self.periods: list[Period | None] = []
 
-    async def search(self, query: str, max_results: int = 10) -> list[PaperCandidate]:
+    async def search(
+        self, query: str, max_results: int = 10, period: Period | None = None
+    ) -> list[PaperCandidate]:
         self.queries.append(query)
+        self.periods.append(period)
         result = self.results.get(query, [])
         if isinstance(result, Exception):
             raise result

@@ -14,7 +14,7 @@ from openai import RateLimitError
 
 from app.config import Settings
 from app.graph import build_graph, prompts
-from app.models import Passage
+from app.models import Passage, Period
 from tests.fakes import (
     FakeChatModel,
     FakeCitationSource,
@@ -166,6 +166,7 @@ async def test_state_survives_strict_serialization() -> None:
         ("app.graph.state", "Citation"),
         ("app.models", "PaperCandidate"),
         ("app.models", "Passage"),
+        ("app.models", "Period"),
     ]
     saver = InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=allowed))
     passage = Passage(
@@ -533,3 +534,47 @@ async def test_searches_again_even_with_enough_papers() -> None:
     assert result["round"] == 2
     assert "2401.00003" in result["grades"]
     assert result["status"] == "complete"
+
+
+async def test_papers_outside_the_requested_period_are_never_kept() -> None:
+    papers = FakePaperSource(
+        {
+            "q1": [
+                make_paper("2401.00001", published_at=date(2024, 1, 1)),
+                make_paper("2201.00001", published_at=date(2022, 1, 1)),
+            ]
+        },
+        titles={"Old": make_paper("1701.00001", published_at=date(2017, 1, 1))},
+    )
+    period = {"start": "2023-01-01", "end": None}
+    llm = script(
+        clarify=[CLEAR | {"period": period}],
+        plan=[{"queries": ["q1"], "well_known_papers": ["Old"]}],
+        write=["Only one [1]."],
+    )
+
+    result = await run(llm, settings(max_rounds=1), papers=papers)
+
+    assert papers.periods == [Period(start=date(2023, 1, 1))]
+    assert [paper.arxiv_id for paper in result["approved"]] == ["2401.00001"]
+    assert result["grades"]["1701.00001"].reason == "outside the requested period"
+    assert "2201.00001" not in llm.prompts_for(prompts.GRADE)[0]
+    assert str(date.today()) in llm.prompts_for(prompts.CLARIFY)[0]
+
+
+async def test_missing_citation_counts_are_asked_again_in_the_next_round() -> None:
+    class SecondTimeLucky(FakeCitationSource):
+        async def enrich(self, papers):
+            self.rate_limited = not self.requested
+            return await super().enrich(papers)
+
+    found = {"q1": [make_paper("2401.00001")], "q3": [make_paper("2401.00002")]}
+    llm = script(
+        plan=[{"queries": ["q1"]}, {"queries": ["q3"]}],
+        grade=[grade_all(), grade_all()],
+        gaps=[{"gaps": []}],
+    )
+
+    result = await run(llm, papers=FakePaperSource(found), citations=SecondTimeLucky())
+
+    assert [paper.citation_count for paper in result["approved"]] == [7, 7]

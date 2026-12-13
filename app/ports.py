@@ -13,12 +13,12 @@ from typing import Any, Protocol
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 
 
 class PaperSource(Protocol):
     async def search(
-        self, query: str, max_results: int = 10
+        self, query: str, max_results: int = 10, period: Period | None = None
     ) -> list[PaperCandidate]: ...
 
     async def find_titles(self, titles: Sequence[str]) -> list[PaperCandidate]:

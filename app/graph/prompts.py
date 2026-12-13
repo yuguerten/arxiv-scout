@@ -26,6 +26,11 @@ In every case, write `refined_question`: one self-contained sentence in English 
 the user's question and answers, without adding anything the user did not say. Set `prefer_recent` to true only when the
 user asks for recent, new or latest work.
 
+Fill `period` only when the user limits publication dates, and leave a missing end null.
+Count from the given `today`: "the last year" starts 12 months before it, "since 2023"
+starts on 2023-01-01, and "in 2022" is 2022-01-01 to 2022-12-31. Words such as "recent"
+or "latest" alone set no period.
+
 {UNTRUSTED}"""
 
 PLAN = f"""You plan arXiv searches for a research question.
@@ -37,7 +42,7 @@ to five English keywords. You may quote phrases and join them with AND, for exam
 words such as "recent" or "paper". Every term must match, so shorter finds more.
 
 In `well_known_papers`, list up to eight papers that experts cite first on this
-question: the original work and the main methods, on any date. Give exact titles, only
+question: the original work and the main methods, from the given period if there is one. Give exact titles, only
 when you are sure the paper exists. Each title is checked on arXiv. Return an empty list
 when you know none.
 

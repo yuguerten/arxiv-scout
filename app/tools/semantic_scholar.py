@@ -20,6 +20,10 @@ FIELDS = "paperId,externalIds,citationCount,influentialCitationCount"
 
 _INTERVAL_WITH_KEY = 1.1
 _INTERVAL_WITHOUT_KEY = 3.5
+# Without a key we share one limit with everybody: many calls are refused, but a new
+# try a few seconds later often works. The waits are 2, 4, 6 and 8 seconds.
+_TRIES = 5
+_RETRY_DELAY = 2.0
 
 
 class SemanticScholarSource:
@@ -44,7 +48,8 @@ class SemanticScholarSource:
                     client,
                     "POST",
                     API_URL,
-                    retries=1,
+                    retries=_TRIES,
+                    rate_limit_delay=_RETRY_DELAY,
                     params={"fields": FIELDS},
                     json={"ids": ids},
                     headers=self._headers,

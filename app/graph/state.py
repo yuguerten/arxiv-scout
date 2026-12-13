@@ -6,7 +6,7 @@ from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
-from app.models import PaperCandidate, Passage
+from app.models import PaperCandidate, Passage, Period
 
 
 class Clarification(BaseModel):
@@ -34,6 +34,7 @@ class ResearchState(TypedDict, total=False):
     question: str
     clarifications: list[Clarification]
     refined_question: str
+    period: Period  # publication dates the user asked for; empty means any
     prefer_recent: bool  # the user asked for recent work
     queries: list[str]  # queries of the current round
     tried_queries: list[str]  # every query so far; a round never repeats one
