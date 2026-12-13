@@ -6,22 +6,6 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-class ResearchIntent(BaseModel):
-    """Structured intent accumulated during the clarification conversation."""
-
-    original_question: str
-    clarified_question: str | None = None
-    core_concepts: list[str] = Field(default_factory=list)
-    refinement_concepts: list[str] = Field(default_factory=list)
-    keywords: list[str] = Field(default_factory=list)
-    search_queries: list[str] = Field(default_factory=list)
-    inclusion_criteria: list[str] = Field(default_factory=list)
-    exclusion_criteria: list[str] = Field(default_factory=list)
-    start_date: date | None = None
-    end_date: date | None = None
-    target_paper_count: int = 5
-
-
 class PaperCandidate(BaseModel):
     """Paper metadata plus deterministic ranking and critic fields."""
 
@@ -61,10 +45,3 @@ class Passage(BaseModel):
     url: str = ""
     published_at: date | None = None
     score: float = 0.0
-
-
-class CriticDecision(BaseModel):
-    arxiv_id: str
-    status: Literal["approved", "rejected"]
-    relevance_score: float
-    reasons: list[str] = Field(default_factory=list)

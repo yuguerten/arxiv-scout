@@ -1,4 +1,4 @@
-"""Two ways to index without making the user wait."""
+"""Ways to index without making the user wait."""
 
 from __future__ import annotations
 
@@ -14,6 +14,13 @@ from app.indexing.pipeline import IndexingPipeline
 from app.storage.ids import normalize_arxiv_id
 
 logger = logging.getLogger(__name__)
+
+
+class NoIndexer:
+    """Adds nothing to the library, so evaluation runs stay independent."""
+
+    async def submit(self, arxiv_ids: Sequence[str]) -> None:
+        return None
 
 
 class InlineIndexer:

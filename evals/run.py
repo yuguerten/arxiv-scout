@@ -130,7 +130,7 @@ async def run_real_graph(questions: Sequence[Question], concurrency: int) -> lis
             checkpoint_backend="memory",
             paper_store_backend="local",
             library_backend="memory",
-            indexer_backend="inline",
+            indexer_backend="off",
             data_dir=data_dir,
         )
         async with open_app_graph(settings) as graph:

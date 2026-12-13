@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     checkpoint_backend: Literal["memory", "dynamodb"] = "memory"
     paper_store_backend: Literal["local", "s3"] = "local"
     library_backend: Literal["memory", "weaviate"] = "memory"
-    indexer_backend: Literal["inline", "ecs"] = "inline"
+    indexer_backend: Literal["inline", "ecs", "off"] = "inline"
 
     data_dir: str = ".data"
     aws_region: str = "eu-west-3"

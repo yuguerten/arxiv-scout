@@ -63,7 +63,9 @@ Answer the question first, then compare the papers, then state limits and open
 questions. Write in the language of the user's question. Use only the papers provided:
 no outside facts, papers, numbers or links. Put the paper's number in square brackets
 after every claim, for example [1] or [1][3], and use square brackets for nothing
-else. You have read only abstracts and passages, so do not claim more. Do not add a
+else. You have read only abstracts and passages, so do not claim more. Say which papers
+answer the question directly and which only help in part. Never write that all papers
+show something unless each one does. Do not add a
 list of references: it is added for you.
 
 {UNTRUSTED}"""

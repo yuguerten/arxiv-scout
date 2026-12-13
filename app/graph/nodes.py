@@ -1,8 +1,8 @@
 """The steps of one research run.
 
 Each method is a graph node: it reads the state and returns only what changed.
-A source that fails becomes a warning, and so does one missing LLM answer. An outage is raised, so the run stops and
-can be resumed from its last checkpoint.
+A source that fails becomes a warning, and so does one missing LLM answer. An LLM
+outage is raised, so the run stops and can be resumed from its last checkpoint.
 """
 
 from __future__ import annotations
