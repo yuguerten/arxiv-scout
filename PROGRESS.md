@@ -34,7 +34,24 @@ expected papers yet, and there is no score for the old agent to compare with.
 - 42 of the 110 papers kept are from 2026; most expected papers are from 2023 or before
 - Citation counts missing in 20 of 24 runs (Semantic Scholar rate limit)
 
-Likely causes, to fix next:
+Causes: the ranking favoured new papers, and 22 of 24 runs stopped after one round.
 
-- Ranking favours new papers, and without citation counts nothing balances that.
-- 22 of 24 runs stopped after one round, as soon as 5 papers were approved.
+## After three fixes (same day, same 24 questions)
+
+The ranking no longer favours new papers unless the user asks for recent work, DeepSeek
+names well-known papers that are then checked on arXiv, and there are at least two rounds.
+
+| | Before | After |
+|---|---|---|
+| Expected papers in the final list | 10 of 119 | 58 of 119 |
+| Expected papers found by the search | 30 of 119 | 86 of 119 |
+| Questions with no expected paper in the final list | 15 of 22 | 1 of 22 |
+| Median time | 61 s | 173 s |
+| Tokens, in and out | 471,000 | 1,015,000 |
+
+Read this with care: an AI wrote the expected papers and an LLM now names famous papers,
+so they tend to agree. The fixes were also chosen after reading the first results on
+these same questions. Reviewed labels and new questions are needed for a fair score.
+
+Still open: 28 expected papers were found but not kept. `tool-use` found all five and
+kept none. Citation counts are still mostly missing (Semantic Scholar rate limit).
