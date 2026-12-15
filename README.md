@@ -43,6 +43,19 @@ uv run uvicorn --factory app.api.main:create_app
 
 Open http://localhost:8000.
 
+### Watch every step in the terminal
+
+```bash
+uv run python -m app.cli "your question"
+```
+
+It runs the same graph as the web page and prints each step: the restated question,
+the queries, every paper found with its date and citation count, each grade with its
+reason, the papers kept, and the report. If the agent asks a question, type your answer.
+At the end it prints links to the Langfuse trace and session, and saves the report in
+`.data/reports/`. It needs `LIBRARY_BACKEND=weaviate` and the Langfuse keys in `.env`.
+Add `-v` to see the logs too.
+
 By default everything stays in memory or in `.data/`. To keep the library between
 restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:
 
