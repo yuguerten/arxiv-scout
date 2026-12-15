@@ -30,16 +30,19 @@ from app.observability import Tracing
 logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT_RUNS = 3  # per process; each run spends LLM quota
-RUN_TIMEOUT_SECONDS = 15 * 60  # a stuck run must not keep its slot forever
+# A stuck run must not keep its slot forever; research agents need some time.
+RUN_TIMEOUT_SECONDS = 40 * 60
 
 PROGRESS_MESSAGES = {
     "clarify": "Understood the question",
-    "plan": "Planned the searches",
-    "search": "Searched arXiv and the library",
-    "grade": "Checked which papers are relevant",
+    "scout": "Took a first look at the papers",
+    "brief": "Wrote the research brief",
+    "supervise": "Chose what to research next",
+    "research": "Researchers searched and read papers",
     "write": "Wrote the report",
 }
-COUNTED_FIELDS = ("queries", "candidates", "approved", "gaps", "citations")
+COUNTED_FIELDS = ("scouted", "pending", "candidates", "kept", "citations")
+QuestionType = Literal["clarification", "brief"]
 
 
 class ThreadNotFoundError(Exception):
@@ -59,7 +62,8 @@ class ThreadView(BaseModel):
 
     thread_id: str
     status: Literal["running", "waiting", "complete", "incomplete", "failed"]
-    question: str | None = None  # the clarification question, when waiting
+    question: str | None = None  # the question or the brief, when waiting
+    question_type: QuestionType | None = None  # "brief": approve or correct it
     report: str | None = None
     citations: list[Citation] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
@@ -164,8 +168,13 @@ class ResearchRuns:
         if snapshot.created_at is None:
             raise ThreadNotFoundError
         if snapshot.interrupts:
-            question = snapshot.interrupts[0].value["question"]
-            return ThreadView(thread_id=thread_id, status="waiting", question=question)
+            value = snapshot.interrupts[0].value
+            return ThreadView(
+                thread_id=thread_id,
+                status="waiting",
+                question=value["question"],
+                question_type=value.get("type", "clarification"),
+            )
         if snapshot.next:  # steps are left but nothing runs them
             return ThreadView(thread_id=thread_id, status="failed")
         values = snapshot.values
@@ -190,7 +199,9 @@ def _progress_event(node: str, values: dict[str, Any]) -> Event:
 
 def _last_event(view: ThreadView) -> Event:
     if view.status == "waiting":
-        return Event("clarification", {"question": view.question})
+        # A brief to confirm is sent as a question too: the answer resumes both.
+        data = {"question": view.question, "type": view.question_type}
+        return Event("clarification", data)
     if view.status == "failed":
         return _error_event("The research stopped before the end.")
     return Event(

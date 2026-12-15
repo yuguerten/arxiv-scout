@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from langgraph.graph.state import CompiledStateGraph
@@ -54,12 +54,10 @@ def build_indexer(settings: Settings, store: PaperStore, library: Library) -> In
 
 
 @asynccontextmanager
-async def open_app_graph(
-    settings: Settings, wrap: Callable[[Deps], Deps] | None = None
-) -> AsyncIterator[CompiledStateGraph]:
+async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph]:
     """Open the real graph: the MCP server `papers`, the models and the stores.
 
-    Use one per process. `wrap` can replace parts before the graph gets them.
+    Use one per process.
     """
 
     store = build_store(settings)
@@ -77,8 +75,6 @@ async def open_app_graph(
                 store=store,
                 indexer=indexer,
             )
-            if wrap is not None:
-                deps = wrap(deps)
             yield build_graph(deps, settings, open_checkpointer(settings))
             if isinstance(indexer, InlineIndexer):
                 try:
