@@ -28,14 +28,17 @@ A month is 730 hours.
   ($0.024 per GB and month), DynamoDB, and logs.
 - Each indexer task costs about $0.03 per hour while it runs, usually a few minutes.
 - CloudFront costs nothing at this size: 1 TB and 10 million requests are free each month.
-- The LLM, Weaviate and Langfuse are separate accounts with their own prices.
+- The LLM, Weaviate and Langfuse are separate accounts with their own prices. arXiv and
+  OpenAlex are free; OpenAlex limits how much you use each day.
+- The paper tools run as an MCP server, a subprocess inside the API container. They add
+  no AWS service and no cost.
 
 A new AWS account receives $100 in credits, which would cover this. Deleting the system
 after the demo is still the best way to save money.
 
 ## Why it is built this way
 
-**No NAT gateway.** Tasks need the internet to call arXiv and the LLM. The classic design
+**No NAT gateway.** Tasks need the internet to call arXiv, OpenAlex and the LLM. The classic design
 hides them in a private network behind a NAT gateway, for about $36 more per month. Here
 they have a public address, but their firewall (security group) accepts connections only
 from the load balancer, and the indexer accepts none. The weak point: that firewall is
@@ -74,7 +77,12 @@ Create these accounts:
 2. **Weaviate Cloud.** Create a database. Note its HTTPS address and API key. Check on
    their site how long a free one is kept.
 3. **Albert API** or another compatible LLM service, for the LLM key.
-4. Optional: **Langfuse** (traces) and **Semantic Scholar** (citation counts).
+4. Optional: **Langfuse** (traces).
+5. Optional: an **OpenAlex** key (search and citation counts), free at
+   [openalex.org/settings/api](https://openalex.org/settings/api). Without a key the agent
+   shares a small daily budget with every other user without a key. The Terraform files
+   do not accept `OPENALEX_API_KEY` in `optional_secrets` yet, so on AWS the agent runs
+   without a key for now.
 
 Install [Terraform](https://developer.hashicorp.com/terraform/install) 1.11 or later, the
 [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)

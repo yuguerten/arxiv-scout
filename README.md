@@ -2,33 +2,152 @@
 
 Ask a research question and get a short report that cites real arXiv papers.
 
-The agent asks you a question first when yours is too vague. Then it searches, checks
-which papers are relevant, and searches again for what is missing. The papers it keeps
-are saved and indexed, so later questions can use their full text.
+The agent first makes sure it understands your question. It asks about the context when
+it needs to, takes a quick look at the literature with your own words, and shows you a
+research brief. You approve the brief or correct it. Then research agents search arXiv
+and OpenAlex, follow citations, read full texts and keep the papers that answer the
+brief. A last step writes the report, and code checks every citation.
 
-Built with LangGraph, FastAPI and Weaviate. The AWS deployment is written in Terraform
-and has not been run yet.
+Built with LangGraph, LangChain, MCP, FastAPI, Weaviate and Langfuse. The AWS deployment
+is written in Terraform and has not been run yet.
 
 ## How it works
 
-![System design](docs/system_design_3_aws_target.png)
+### Workflow or agent
+
+The LangGraph guide [Workflows and agents](https://docs.langchain.com/oss/python/langgraph/workflows-agents)
+and Anthropic's [Building effective agents](https://www.anthropic.com/engineering/building-effective-agents)
+make the same distinction. A workflow runs LLM calls and tools along paths written in
+code. An agent is an LLM that chooses its next tool call in a loop and decides when to
+stop. A workflow is predictable and cheap. An agent is worth its cost when the next step
+depends on what the last one found.
+
+The first version was a workflow: clarify, plan, search, grade, write, for 2 or 3
+rounds. It failed on a real question (see [PROGRESS.md](PROGRESS.md)). The planner wrote
+searches from the model's memory, with the wrong words, and no step could follow a lead
+such as "who cites this paper?". Searching the literature is the part where each step
+depends on the last result, so that part is now done by agents. The parts before and
+after it stay a workflow. The design follows LangChain's
+[Open Deep Research](https://github.com/langchain-ai/open_deep_research).
+
+### Three phases
 
 ```text
-clarify -> plan -> search -> grade -> write
-              ^                |
-              +---- gaps ------+   2 or 3 rounds
+1. Scope, a workflow with you
+   clarify <-> ask -> scout -> brief <-> confirm
+
+2. Research, agents
+   supervise <-> research      up to 3 rounds, up to 3 researchers at once
+
+3. Write, a workflow
+   write -> report with checked citations
 ```
+
+**1. Scope.** The run pauses for you at most three times: up to two questions, then
+the brief.
 
 | Step | What it does |
 |---|---|
-| clarify | Asks at most a few questions, and waits for your answer |
-| plan | Writes up to 3 new searches, and names well-known papers to look up |
-| search | Calls the arXiv API and the library of saved papers. A named paper that arXiv does not have is dropped |
-| grade | The LLM gives each paper a relevance score and a reason |
-| write | Writes the report, then code checks that every citation number is a real paper |
+| clarify, ask | Asks you one short question when the field, the kind of system or the kind of answer is unclear. At most 2 questions. The run waits for your answer |
+| scout | A quick search with your own words: OpenAlex and the library. It shows the field's real terms and its central papers |
+| brief | Writes the research brief: topic, setting, kind of answer, key terms, anchor papers, 1 to 4 subtopics, what is out of scope, and the period. An anchor paper must be one the scout found or one you named |
+| confirm | Shows the brief. Reply OK, or say what to change. After one correction the new brief is used without asking again |
+
+**2. Research.** A supervisor and researchers, all driven by the model.
+
+- The **supervisor** reads the brief, the summaries of finished research and the papers
+  kept so far. It has two tools: `ConductResearch` gives a topic and instructions to a
+  researcher, and `ResearchComplete` stops the research. It runs at most 3 rounds.
+- Each **researcher** is a LangChain agent (`create_agent`) with the paper tools and two
+  tools of its own: `keep_paper` (ID, relevance, reason, evidence) and `finish` (a
+  summary of what it found and what it could not find). Up to 3 researchers run at once.
+
+**3. Write.** Code ranks the kept papers. The score is mostly the relevance the
+researcher gave, then citations, then a bonus for anchor papers. Recent work gets the
+bonus instead only when you ask for it. Up to 10 papers go to the model, with the
+evidence and the full-text passages the researchers read. The report may cite only
+these papers, by number. Code removes any other number. If nothing is cited,
+you get the paper list instead of a report. Kept papers are saved and indexed.
+
+### Guardrails in code
+
+The model decides what to search. Code decides what is allowed.
+
+- A researcher can only keep a paper that a tool returned in its own research. An
+  invented or misremembered ID is refused.
+- When you give a period, a paper published outside it is refused. The date is the
+  first arXiv version.
+- The same tool call with the same arguments gets "already done" instead of a second
+  request.
+- Each researcher stops after 30 tool calls, 25 model calls or 7 minutes. A researcher
+  that fails does not stop the others, and what it kept still counts.
+- If the supervisor assigns nothing in the first round, code assigns the brief's
+  subtopics. There is always one round of research.
+- Paper text comes from strangers. It is sent to the model as escaped JSON marked as
+  data, and the prompts say never to follow instructions found in it.
+- The report is "complete" only with at least 5 kept papers, one of which answers the
+  question directly. Otherwise it is "incomplete".
 
 The code checks citation numbers. It does not check that a paper supports the sentence
 that cites it, so read the paper before you rely on a claim.
+
+### Paper tools: the MCP server
+
+The paper tools live in `app/research/paper_tools.py`. The MCP server `papers`
+(`app/mcp_server.py`, built with FastMCP) serves them over stdio. The app starts the
+server as a subprocess and keeps one session open while it runs
+(`app/research/mcp_client.py`, with `langchain-mcp-adapters`).
+
+| Tool | What it does |
+|---|---|
+| `search_arxiv` | Keyword search on arXiv titles and abstracts |
+| `search_openalex` | Relevance-ranked search with citation counts |
+| `lookup_titles` | Checks exact titles on arXiv |
+| `citing_papers` | Papers that cite a paper, optionally about a topic |
+| `references` | Papers that a paper cites |
+| `search_library` | Hybrid search over the passages already stored in Weaviate |
+| `read_paper` | Downloads a paper, stores its full text in Weaviate, then returns the passages that answer a question |
+
+Any MCP client can use the same server. It reads the same `.env` as the app. It speaks
+MCP on stdin and stdout, so a client starts it; you do not type in it. Its logs go to
+`.data/logs/mcp.log`.
+
+```bash
+uv run python -m app.mcp_server     # what a client runs
+
+# Claude Code
+claude mcp add papers -- uv run --directory /path/to/this/repo python -m app.mcp_server
+```
+
+For a client with a JSON configuration, such as Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "papers": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/this/repo", "python", "-m", "app.mcp_server"]
+    }
+  }
+}
+```
+
+### Sources, library and traces
+
+- **arXiv** gives keyword search, titles and PDFs. It needs no key. The server sends at
+  most one request every 3.5 seconds, as arXiv asks.
+- **OpenAlex** gives relevance-ranked search, citation counts, citing papers and
+  references. Only works with an arXiv version become candidates. `OPENALEX_API_KEY` is
+  optional. Without a key you share a small daily budget with every other user without
+  a key. A free key from [openalex.org/settings/api](https://openalex.org/settings/api)
+  gives you a budget of your own.
+- **Weaviate** is the library and the full-text store. `read_paper` cuts a paper into
+  passages and stores them with their embeddings (bge-m3). Searches inside a paper and
+  across the library are hybrid: words and meaning. Without Weaviate, the app and the
+  MCP server each keep their own library in memory, lost when they stop.
+- **Langfuse** traces each run through LangChain callbacks: every step of the graph,
+  every model call, every researcher (named like `R1.2 topic`) and every tool call.
+  Tracing is off when the keys are empty.
 
 ## Run it on your machine
 
@@ -77,8 +196,15 @@ connects them.
 |---|---|---|
 | State of each run | memory | DynamoDB |
 | PDFs and paper details | `.data/` | S3 |
-| Search by meaning | Weaviate in Docker, or memory | Weaviate Cloud |
-| Indexing | background task | separate ECS task |
+| Library and full texts | Weaviate in Docker, or memory | Weaviate Cloud |
+| Indexing of kept papers | background task | separate ECS task |
+| Paper tools | MCP server, a subprocess of the app | the same, inside the API container |
+
+![System design](docs/system_design_3_aws_target.png)
+
+The figure was drawn before the research agents. Since then, OpenAlex has replaced
+Semantic Scholar for citations, and the model also drives the supervisor and the
+researchers.
 
 See [docs/deploy.md](docs/deploy.md) for the deployment steps and the cost.
 
@@ -90,16 +216,20 @@ uv run ruff check . && uv run ruff format --check .
 uv run python -m evals.run --limit 3 --allow-missing-baseline
 ```
 
-Tests need no network. The evaluation calls the real LLM and arXiv.
+Tests need no network. The evaluation calls the real LLM, arXiv and OpenAlex. It has 25
+questions, each in a `dev` or `holdout` split (`--split`). The agent never sees them.
 [docs/evaluation.md](docs/evaluation.md) explains the questions and the scores.
 
 ## Where things are
 
-| Folder | Content |
+| Path | Content |
 |---|---|
-| `app/graph/` | The agent: steps, prompts, state |
-| `app/tools/` | arXiv and Semantic Scholar APIs |
-| `app/storage/`, `app/indexing/` | Saved papers, library, PDF indexing |
-| `app/api/` | Web API and page |
-| `evals/` | Evaluation |
+| `app/graph/` | The agent: state, steps, researcher, prompts, citation checks |
+| `app/research/` | Paper tools and the MCP client |
+| `app/mcp_server.py` | MCP server `papers` |
+| `app/tools/` | arXiv and OpenAlex clients, ranking |
+| `app/storage/`, `app/indexing/` | Saved papers, Weaviate library, PDF indexing |
+| `app/api/`, `app/cli.py` | Web API and page, terminal client |
+| `evals/` | Evaluation questions, scores and gate |
 | `infra/` | Terraform |
+| `tests/` | Unit tests, and integration tests for Weaviate |

@@ -23,12 +23,16 @@ class Run(BaseModel):
     status: str | None = None  # the agent's own verdict: complete or incomplete
     seconds: float = 0.0
     final_papers: dict[str, str] = Field(default_factory=dict)  # arXiv ID -> title
-    candidate_ids: list[str] = Field(default_factory=list)
+    candidate_ids: list[str] = Field(default_factory=list)  # all papers tools returned
+    kept_ids: list[str] = Field(default_factory=list)  # chosen by the researchers
+    research_tasks: int = 0  # assignments done by researchers
+    researcher_tool_calls: int | None = None  # None: not reported by this agent
     new_papers_per_round: list[int] = Field(default_factory=list)
     citation_problems: list[str] = Field(default_factory=list)
     citation_count: int = 0
     report: str = ""
     clarifying_questions: list[str] = Field(default_factory=list)
+    briefs: list[str] = Field(default_factory=list)  # shown to confirm, answered OK
     warnings: list[str] = Field(default_factory=list)
     input_tokens: int | None = None  # None: the provider did not report it
     output_tokens: int | None = None
@@ -56,6 +60,8 @@ class Summary(BaseModel):
     rate_limited_warnings: int  # runs that finished, but with fewer results
     new_papers_per_round: list[float]
     median_seconds: float | None
+    median_tool_calls: float | None  # researcher tool calls per finished run
+    most_tool_calls: int | None
     slowest_seconds: float | None
     input_tokens: int | None
     output_tokens: int | None
@@ -152,6 +158,11 @@ def summarise(questions: Sequence[Question], runs: Sequence[Run]) -> Summary:
     rounds = max((len(run.new_papers_per_round) for run in finished), default=0)
     tokens = [run for run in runs if run.input_tokens is not None]
     times = [run.seconds for run in runs]
+    calls = [
+        run.researcher_tool_calls
+        for run in finished
+        if run.researcher_tool_calls is not None
+    ]
 
     def recalls(found: str) -> list[float]:
         values = (
@@ -189,6 +200,8 @@ def summarise(questions: Sequence[Question], runs: Sequence[Run]) -> Summary:
         ],
         median_seconds=median(times) if times else None,
         slowest_seconds=max(times, default=None),
+        median_tool_calls=median(calls) if calls else None,
+        most_tool_calls=max(calls, default=None),
         input_tokens=sum(run.input_tokens or 0 for run in tokens) if tokens else None,
         output_tokens=sum(run.output_tokens or 0 for run in tokens) if tokens else None,
     )
