@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import BaseTool
 
 from app.models import PaperCandidate, Passage, Period
 
@@ -50,6 +50,12 @@ class Library(Protocol):
         """Hybrid search: exact words and meaning together."""
         ...
 
+    async def search_paper(
+        self, arxiv_id: str, query: str, limit: int = 5
+    ) -> list[Passage]:
+        """Hybrid search inside the passages of one paper."""
+        ...
+
     async def replace_paper(self, arxiv_id: str, passages: Sequence[Passage]) -> None:
         """Write all passages of one paper. Running it twice adds no duplicates."""
         ...
@@ -68,10 +74,9 @@ class Indexer(Protocol):
 class Deps:
     """Everything the graph needs. Tests pass fakes."""
 
-    llm: BaseChatModel
-    papers: PaperSource
-    citations: CitationSource
+    llm: BaseChatModel  # structured answers, with its fallback
+    agent_llm: BaseChatModel  # tool calling: supervisor and researchers
+    tools: Sequence[BaseTool]  # paper tools, from the MCP server `papers`
     store: PaperStore
-    library: Library
     indexer: Indexer
-    embeddings: Embeddings | None = None
+    agent_fallback: BaseChatModel | None = None

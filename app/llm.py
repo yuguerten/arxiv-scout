@@ -29,6 +29,17 @@ class NoAnswerError(Exception):
 def build_chat_model(settings: Settings) -> BaseChatModel:
     """Build the main model, with a second one that answers when the first fails."""
 
+    model, fallback = build_chat_models(settings)
+    if fallback is None:
+        return model
+    # LangChain's wrapper has the same `ainvoke` but is not a BaseChatModel
+    # subclass, hence the cast. Structured calls only ever use `ainvoke`.
+    return cast(BaseChatModel, model.with_fallbacks([fallback]))
+
+
+def build_chat_models(settings: Settings) -> tuple[ChatOpenAI, ChatOpenAI | None]:
+    """The main model and its fallback, unwrapped: agents bind tools to them."""
+
     if settings.llm_api_key is None:
         # Without this check the OpenAI client would silently pick up
         # OPENAI_API_KEY and send it to another provider.
@@ -48,11 +59,8 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
 
     model = chat_model(settings.llm_model)
     if not settings.llm_fallback_model:
-        return model
-    fallback = chat_model(settings.llm_fallback_model)
-    # LangChain's wrapper has the same `ainvoke` but is not a BaseChatModel
-    # subclass, hence the cast. The agent only ever calls `ainvoke`.
-    return cast(BaseChatModel, model.with_fallbacks([fallback]))
+        return model, None
+    return model, chat_model(settings.llm_fallback_model)
 
 
 async def ask_text(

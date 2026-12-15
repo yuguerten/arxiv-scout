@@ -224,6 +224,15 @@ class ArxivSource:
         papers = await self._fetch(query, _MAX_TITLE_RESULTS)
         return [paper for paper in papers if _has_title(paper, wanted)]
 
+    async def get_papers(self, arxiv_ids: Sequence[str]) -> list[PaperCandidate]:
+        """The papers with these IDs, in one request. Unknown IDs are skipped."""
+
+        ids = list(dict.fromkeys(without_version(i) for i in arxiv_ids if i.strip()))
+        if not ids:
+            return []
+        params = {"id_list": ",".join(ids), "max_results": len(ids)}
+        return await self._get(params)
+
     async def _fetch(self, search_query: str, max_results: int) -> list[PaperCandidate]:
         params = {
             "search_query": search_query,
@@ -232,6 +241,9 @@ class ArxivSource:
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
+        return await self._get(params)
+
+    async def _get(self, params: dict) -> list[PaperCandidate]:
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
         headers = {"User-Agent": "agentic-literature-researcher/0.1"}
         async with self._pacer:

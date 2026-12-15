@@ -103,6 +103,25 @@ class WeaviateLibrary:
             for item in result.objects
         ]
 
+    async def search_paper(
+        self, arxiv_id: str, query: str, limit: int = 5
+    ) -> list[Passage]:
+        """Hybrid search restricted to the passages of one paper."""
+
+        collection = await self._open()
+        result = await collection.query.hybrid(
+            query,
+            vector=await self._embeddings.aembed_query(query),
+            query_properties=["title", "text"],
+            filters=Filter.by_property("arxiv_id").equal(normalize_arxiv_id(arxiv_id)),
+            limit=limit,
+            return_metadata=MetadataQuery(score=True),
+        )
+        return [
+            _to_passage(item.properties, item.metadata.score or 0.0)
+            for item in result.objects
+        ]
+
     async def replace_paper(self, arxiv_id: str, passages: Sequence[Passage]) -> None:
         """Overwrite first, delete leftovers last, so the paper never disappears."""
 

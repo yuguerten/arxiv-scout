@@ -55,6 +55,13 @@ class MemoryLibrary:
                 results.append(passage.model_copy(update={"score": score}))
         return sorted(results, key=lambda p: p.score, reverse=True)[:limit]
 
+    async def search_paper(
+        self, arxiv_id: str, query: str, limit: int = 5
+    ) -> list[Passage]:
+        paper_id = normalize_arxiv_id(arxiv_id)
+        found = await self.search(query, limit=10_000)
+        return [passage for passage in found if passage.arxiv_id == paper_id][:limit]
+
     async def replace_paper(self, arxiv_id: str, passages: Sequence[Passage]) -> None:
         prepared = prepare_passages(arxiv_id, passages)
         vectors = await self._embeddings.aembed_documents(

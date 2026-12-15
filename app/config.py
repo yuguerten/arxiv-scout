@@ -38,6 +38,10 @@ class Settings(BaseSettings):
 
     # Paper APIs
     semantic_scholar_api_key: SecretStr | None = None
+    # OpenAlex: relevance search and citations. Works without a key on a small
+    # shared daily budget; a free key (openalex.org/settings/api) gives $1 a day.
+    openalex_api_key: SecretStr | None = None
+    openalex_api_url: str = "https://api.openalex.org"
     arxiv_api_url: str = "https://export.arxiv.org/api/query"
 
     # Where things are stored
@@ -76,11 +80,17 @@ class Settings(BaseSettings):
     # Research policy
     recent_days: int = 730
     enforce_recent_filter: bool = False
-    max_papers: int = 5
-    min_rounds: int = 2  # one round misses too much, even with enough papers
-    max_rounds: int = 3
+    max_papers: int = 5  # kept papers needed for a "complete" report
+    report_papers: int = 10  # at most this many papers go to the writer
     max_clarifying_questions: int = 2
-    min_relevance_score: float = 0.35
+    max_brief_revisions: int = 1
+
+    # Research agents
+    max_supervisor_rounds: int = 3
+    max_parallel_researchers: int = 3
+    researcher_max_tool_calls: int = 30
+    researcher_max_model_calls: int = 25
+    researcher_timeout_seconds: float = 420.0
 
 
 @lru_cache

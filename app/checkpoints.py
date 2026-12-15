@@ -37,7 +37,14 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph_checkpoint_aws import DynamoDBSaver
 
 from app.config import Settings
-from app.graph.state import Citation, Clarification, PaperGrade
+from app.graph.state import (
+    AnchorPaper,
+    Citation,
+    Clarification,
+    KeptPaper,
+    ResearchBrief,
+    ResearchTask,
+)
 from app.models import PaperCandidate, Passage, Period
 
 S3_PREFIX = "checkpoints"
@@ -47,12 +54,15 @@ SECONDS_PER_DAY = 86_400
 # back as plain data, so someone who can write to the table cannot run code here.
 # A new Pydantic type in ResearchState must be added to this list.
 STATE_TYPES = (
+    AnchorPaper,
     Citation,
     Clarification,
+    KeptPaper,
     PaperCandidate,
-    PaperGrade,
     Passage,
     Period,
+    ResearchBrief,
+    ResearchTask,
 )
 
 
