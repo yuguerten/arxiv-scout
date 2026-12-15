@@ -23,6 +23,10 @@ dependencies = [
 ]
 
 [dependency-groups]
+cli = [
+    "prompt-toolkit>=3.0.53",
+    "rich>=15.0.0",
+]
 dev = [
     "moto[dynamodb,s3]>=5.2",
     "pytest>=8.3.0",
@@ -56,4 +60,4 @@ ignore = ["E501"]
 
 
 [tool.uv]
-default-groups = ["dev", "plot"]
+default-groups = ["dev", "plot", "cli"]

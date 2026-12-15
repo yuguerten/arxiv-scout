@@ -46,15 +46,20 @@ Open http://localhost:8000.
 ### Watch every step in the terminal
 
 ```bash
-uv run python -m app.cli "your question"
+uv run python -m app.cli
 ```
 
-It runs the same graph as the web page and prints each step: the restated question,
-the queries, every paper found with its date and citation count, each grade with its
-reason, the papers kept, and the report. If the agent asks a question, type your answer.
-At the end it prints links to the Langfuse trace and session, and saves the report in
-`.data/reports/`. It needs `LIBRARY_BACKEND=weaviate` and the Langfuse keys in `.env`.
-Add `-v` to see the logs too.
+Type a question at the `You ❯` prompt. Under it, the terminal draws the run like a
+Langfuse trace: each step of the graph, each model call (model, tokens, time), each
+call to arXiv, Weaviate and Semantic Scholar, and what the step decided (queries,
+papers found, grades with reasons, papers kept). When the agent asks something, answer
+at the prompt. The report follows, with the totals and a link to the Langfuse session;
+it is also saved in `.data/reports/`.
+
+`/details` shows the full prompt and answer of every model call, `/quit` leaves.
+`uv run python -m app.cli "a question"` asks one question and exits. It needs
+`LIBRARY_BACKEND=weaviate` and the Langfuse keys in `.env`. Logs go to
+`.data/logs/cli.log`.
 
 By default everything stays in memory or in `.data/`. To keep the library between
 restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:

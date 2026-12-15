@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 from langgraph.graph.state import CompiledStateGraph
@@ -55,8 +55,14 @@ def build_indexer(settings: Settings, store: PaperStore, library: Library) -> In
 
 
 @asynccontextmanager
-async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph]:
-    """Open the real graph. Use one per process: the paper APIs are paced in memory."""
+async def open_app_graph(
+    settings: Settings, wrap: Callable[[Deps], Deps] | None = None
+) -> AsyncIterator[CompiledStateGraph]:
+    """Open the real graph. Use one per process: the paper APIs are paced in memory.
+
+    `wrap` can replace parts before the graph gets them: the CLI uses it to show
+    each call to arXiv, Weaviate and Semantic Scholar.
+    """
 
     store = build_store(settings)
     library = build_library(settings)
@@ -70,6 +76,8 @@ async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph
             library=library,
             indexer=indexer,
         )
+        if wrap is not None:
+            deps = wrap(deps)
         yield build_graph(deps, settings, open_checkpointer(settings))
         if isinstance(indexer, InlineIndexer):
             try:
