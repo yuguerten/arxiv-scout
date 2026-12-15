@@ -5,8 +5,9 @@
 
 It runs the same graph as the web page, with Weaviate as the library and Langfuse
 tracing. Under each question it draws a live tree, like a Langfuse trace: every
-graph step, every model call (model, tokens, time) and every call to arXiv,
-Weaviate and Semantic Scholar, then what the step decided.
+graph step, every model call (model, tokens, time) and every tool call of the
+research agents (arguments, papers found, time), then what the step decided.
+Lines from a researcher start with its label, such as [R1.2], in its own color.
 """
 
 from __future__ import annotations
@@ -19,8 +20,7 @@ import sys
 import time
 import uuid
 import warnings
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -40,21 +40,42 @@ from rich.text import Text
 
 from app.config import Settings, get_settings
 from app.factory import open_app_graph
+from app.graph.researcher import parse_result, result_text
 from app.observability import NOISY_LOGGERS, Tracing
-from app.ports import Deps
 
-# Steps of the graph shown in the tree. `start` only sets defaults; `ask` is
-# shown as the agent's question instead.
+# Steps of the graph shown in the tree. `start` only sets defaults; `ask` and
+# `confirm` are shown as the agent's question instead.
 SHOWN_NODES = {
     "clarify": "understand the question",
-    "plan": "choose searches",
-    "search": "find papers",
-    "grade": "judge and rank papers",
+    "scout": "first look at the papers",
+    "brief": "write the research brief",
+    "supervise": "choose what to research",
+    "research": "researchers search and read",
     "write": "write the report",
 }
 PREVIEW_CHARS = 3000
+ARGS_CHARS = 60
 ARROW = "\u276f"  # heavy right angle bracket, as in many shells
 PLACEHOLDER = "Ask a research question, e.g. How do RAG systems detect hallucinations?"
+# One color per researcher, so that parallel researchers can be told apart.
+LABEL_COLORS = (
+    "bright_cyan",
+    "bright_magenta",
+    "bright_green",
+    "bright_blue",
+    "orange1",
+    "orchid",
+    "turquoise2",
+    "gold1",
+)
+QUESTION_TITLES = {
+    "clarification": "Agent asks",
+    "brief": "Research brief — reply OK or correct it",
+}
+ANSWER_HINTS = {
+    "clarification": "Your answer (Enter to skip)",
+    "brief": "OK to start, or what to change",
+}
 
 
 @dataclass
@@ -72,7 +93,16 @@ class LlmCall:
     started: float
     model: str
     node: str
+    label: str = ""  # the researcher's label, if a researcher made the call
     messages: list[BaseMessage] = field(default_factory=list)
+
+
+@dataclass
+class ToolCall:
+    started: float
+    name: str
+    args: dict[str, Any]
+    label: str = ""
 
 
 class View:
@@ -90,8 +120,9 @@ class View:
         self.totals = Totals()
         self.node_started = 0.0
         self.titles: dict[str, str] = {}
-        self.seen_papers: set[str] = set()
-        self.seen_grades: set[str] = set()
+        self.colors: dict[str, str] = {}
+        self.rounds_done = 0
+        self.tasks_shown = 0
         self.warnings_shown = 0
 
     # Steps -------------------------------------------------------------
@@ -119,18 +150,32 @@ class View:
         self.console.print(Text(f"└─ {node} done in {seconds:.1f}s", style="dim"))
         self.spin("next step")
 
-    def line(self, text: Text | str) -> None:
+    def line(self, text: Text | str, label: str = "") -> None:
         body = Text(text) if isinstance(text, str) else text
-        self.console.print(Text("│ ", style="dim") + body)
+        self.console.print(Text("│ ", style="dim") + self.tag(label) + body)
+
+    def tag(self, label: str) -> Text:
+        """`[R1.2] ` in the researcher's color, or nothing outside a researcher."""
+        if not label:
+            return Text()
+        short = label.split()[0]
+        if short not in self.colors:
+            self.colors[short] = LABEL_COLORS[len(self.colors) % len(LABEL_COLORS)]
+        return Text(f"[{short}] ", style=f"bold {self.colors[short]}")
 
     def spin(self, message: str) -> None:
         if self.status is not None:
             self.status.update(Text(message, style="dim"))
 
+    def researcher_start(self, label: str) -> None:
+        topic = label.split(maxsplit=1)[1] if " " in label else label
+        self.line(Text.assemble(("▸ researcher on ", "bold"), topic), label)
+
     # Model calls -------------------------------------------------------
 
     def llm_start(self, call: LlmCall) -> None:
-        self.spin(f"{call.node}: waiting for {call.model}")
+        who = call.label.split()[0] if call.label else call.node
+        self.spin(f"{who}: waiting for {call.model}")
 
     def llm_end(self, call: LlmCall, response: LLMResult) -> None:
         seconds = time.monotonic() - call.started
@@ -155,7 +200,8 @@ class View:
                 (model, "magenta"),
                 f"   {tokens_in:,} → {tokens_out:,} tokens",
                 (f"   {seconds:.1f}s", "dim"),
-            )
+            ),
+            call.label,
         )
         if self.details:
             for item in call.messages:
@@ -169,7 +215,8 @@ class View:
                 (call.model, "red"),
                 (f"   failed: {type(error).__name__}", "red"),
                 ("   the fallback model is tried next", "dim"),
-            )
+            ),
+            call.label,
         )
 
     def _show_text(self, title: str, text: str, color: str) -> None:
@@ -187,19 +234,52 @@ class View:
             )
         )
 
-    # Outside services --------------------------------------------------
+    # Tool calls --------------------------------------------------------
 
-    def tool(self, service: str, text: str, seconds: float, ok: bool = True) -> None:
+    def tool_start(self, call: ToolCall) -> None:
+        who = call.label.split()[0] if call.label else "agent"
+        self.spin(f"{who}: {call.name}")
+
+    def tool_end(self, call: ToolCall, output: Any) -> None:
         self.totals.tool_calls += 1
+        seconds = time.monotonic() - call.started
+        text = result_text(getattr(output, "content", output))
+        if call.name == "keep_paper":
+            self._keep_line(call, text)
+            return
+        if call.name == "finish":
+            self.line(Text("■ finished", style="bold green"), call.label)
+            return
+        result, ok = _short_result(text)
+        self._tool_line(call, result, seconds, ok)
+
+    def tool_error(self, call: ToolCall, error: BaseException) -> None:
+        self.totals.tool_calls += 1
+        seconds = time.monotonic() - call.started
+        self._tool_line(call, f"error: {type(error).__name__}", seconds, ok=False)
+
+    def _tool_line(self, call: ToolCall, result: str, seconds: float, ok: bool) -> None:
         style = "yellow" if ok else "red"
         self.line(
             Text.assemble(
                 ("● ", f"bold {style}"),
-                (f"{service:<17}", f"bold {style}"),
-                (text, "" if ok else "red"),
+                (f"{call.name:<17}", f"bold {style}"),
+                _short_args(call.args),
+                " → ",
+                (result, "" if ok else "red"),
                 (f"   {seconds:.1f}s", "dim"),
-            )
+            ),
+            call.label,
         )
+
+    def _keep_line(self, call: ToolCall, text: str) -> None:
+        if text.startswith("Kept"):
+            arxiv_id = call.args.get("arxiv_id", "?")
+            relevance = call.args.get("relevance", "?")
+            body = Text(f"✓ keep {arxiv_id} ({relevance})", style="green")
+        else:
+            body = Text(f"✗ {_short(text, 120)}", style="yellow")
+        self.line(body, call.label)
 
     # What each step decided -------------------------------------------
 
@@ -217,87 +297,90 @@ class View:
             )
         )
 
-    def _summary_plan(self, values: dict[str, Any]) -> None:
-        queries = values.get("queries", [])
-        titles = values.get("titles", [])
-        if not queries and not titles:
-            self.line(Text("→ nothing new to try: go to the report", style="green"))
+    def _summary_scout(self, values: dict[str, Any]) -> None:
+        scouted = values.get("scouted", [])
+        self.line(Text(f"→ {len(scouted)} papers found in a first look", "green"))
+        if not scouted:
             return
-        self.line(Text(f"→ round {values.get('round', '?')}", style="green"))
-        for query in queries:
-            self.line(Text.assemble(("  query  ", "green"), query))
-        for title in titles:
-            self.line(Text.assemble(("  title  ", "green"), title))
-
-    def _summary_search(self, values: dict[str, Any]) -> None:
-        candidates = values.get("candidates", {})
-        passages = values.get("passages", {})
-        well_known = set(values.get("well_known", []))
-        new = [key for key in candidates if key not in self.seen_papers]
-        self.line(Text(f"→ {len(new)} new papers, {len(candidates)} in total", "green"))
-        if not new:
-            return
-        table = _table("arXiv", "date", "cites", "found by", "title")
-        for key in new:
-            paper = candidates[key]
-            self.seen_papers.add(key)
-            self.titles[key] = paper.title
-            if key in passages:
-                found_by = "library"
-            elif key in well_known:
-                found_by = "known title"
-            else:
-                found_by = "arXiv"
+        table = _table("arXiv", "date", "cites", "title")
+        for paper in scouted:
+            self.titles[paper.arxiv_id] = paper.title
             cites = "?" if paper.citation_count is None else f"{paper.citation_count:,}"
             table.add_row(
-                key, str(paper.published_at), cites, found_by, _short(paper.title, 70)
+                paper.arxiv_id,
+                str(paper.published_at),
+                cites,
+                _short(paper.title, 80),
             )
         self.console.print(Padding(table, (0, 0, 0, 2)))
 
-    def _summary_grade(self, values: dict[str, Any]) -> None:
-        grades = values.get("grades", {})
-        new = [key for key in grades if key not in self.seen_grades]
+    def _summary_brief(self, values: dict[str, Any]) -> None:
+        brief = values.get("brief")
+        if brief is None:
+            self.line(Text("→ no brief written", style="yellow"))
+            return
+        self.console.print(
+            Padding(
+                Panel(
+                    Text(brief.as_text()),
+                    title="Research brief",
+                    title_align="left",
+                    border_style="green",
+                    padding=(0, 1),
+                ),
+                (0, 0, 0, 2),
+            )
+        )
+
+    def _summary_supervise(self, values: dict[str, Any]) -> None:
+        pending = values.get("pending", [])
+        if values.get("supervisor_done") or not pending:
+            self.line(Text("→ research complete: go to the report", style="green"))
+            return
+        number = self.rounds_done + 1
+        self.line(Text(f"→ round {number}: {len(pending)} topics assigned", "green"))
+        for index, task in enumerate(pending, start=1):
+            self.line(
+                Text.assemble(("  ", ""), (f"R{number}.{index}  ", "green"), task.topic)
+            )
+
+    def _summary_research(self, values: dict[str, Any]) -> None:
+        number = values.get("round", self.rounds_done + 1)
+        self.rounds_done = number
+        log = values.get("research_log", [])
+        new = log[self.tasks_shown :]
+        self.tasks_shown = len(log)
         if new:
-            table = _table("", "score", "title", "reason")
-            for key in sorted(new, key=lambda k: -grades[k].score):
-                grade = grades[key]
-                self.seen_grades.add(key)
-                mark = Text("✓", "green") if grade.relevant else Text("✗", "red")
+            table = _table("", "topic", "stopped", "tools", "kept")
+            for index, task in enumerate(new, start=1):
+                label = f"R{number}.{index}"
                 table.add_row(
-                    mark,
-                    f"{grade.score:.2f}",
-                    _short(self.titles.get(key, key), 50),
-                    _short(grade.reason, 70),
+                    self.tag(label),
+                    _short(task.topic, 50),
+                    task.stop_reason or "?",
+                    str(task.tool_calls),
+                    ", ".join(task.kept) or "-",
                 )
             self.console.print(Padding(table, (0, 0, 0, 2)))
-        approved = values.get("approved", [])
-        settings = self.settings
+        kept = values.get("kept", {})
+        new_papers = (values.get("new_papers_per_round") or [0])[-1]
         self.line(
             Text(
-                f"→ kept {len(approved)} of {settings.max_papers} wanted "
-                f"(runs {settings.min_rounds} to {settings.max_rounds} rounds)",
+                f"→ {len(kept)} papers kept in total, {new_papers} new papers seen "
+                "this round",
                 "green",
             )
         )
-        if approved:
-            table = _table("#", "final", "relevance", "cites", "title")
-            for number, paper in enumerate(approved, start=1):
-                cites = paper.citation_count
-                table.add_row(
-                    str(number),
-                    f"{paper.final_score:.2f}",
-                    f"{paper.relevance_score:.2f}",
-                    "?" if cites is None else f"{cites:,}",
-                    _short(paper.title, 70),
-                )
-            self.console.print(Padding(table, (0, 0, 0, 2)))
-        for gap in values.get("gaps", []):
-            self.line(Text.assemble(("  missing  ", "green"), gap))
 
     def _summary_write(self, values: dict[str, Any]) -> None:
         cited = len(values.get("citations", []))
+        ranked = len(values.get("approved", []))
         self.line(
-            Text(f"→ status {values.get('status', '?')}, {cited} papers cited", "green")
+            Text(
+                f"→ status {values.get('status', '?')}, {ranked} papers given to the "
+                f"writer, {cited} cited",
+                "green",
+            )
         )
 
     def _warnings(self, values: dict[str, Any]) -> None:
@@ -310,11 +393,12 @@ class View:
 
 
 class Recorder(AsyncCallbackHandler):
-    """Gets LangChain's events for graph steps and model calls."""
+    """Gets LangChain's events for graph steps, model calls and tool calls."""
 
     def __init__(self, view: View) -> None:
         self.view = view
         self.calls: dict[UUID, LlmCall] = {}
+        self.tools: dict[UUID, ToolCall] = {}
 
     async def on_chain_start(
         self,
@@ -328,6 +412,12 @@ class Recorder(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         name = kwargs.get("name")
+        label = (metadata or {}).get("researcher")
+        if label:
+            # Inside a researcher: only its own start is shown, not its steps.
+            if name == label:
+                self.view.researcher_start(label)
+            return
         is_step = any(tag.startswith("graph:step:") for tag in tags or [])
         if is_step and name in SHOWN_NODES:
             self.view.node_start(name)
@@ -348,6 +438,7 @@ class Recorder(AsyncCallbackHandler):
             started=time.monotonic(),
             model=metadata.get("ls_model_name") or "model",
             node=metadata.get("langgraph_node") or "",
+            label=metadata.get("researcher") or "",
             messages=messages[0] if messages else [],
         )
         self.calls[run_id] = call
@@ -365,96 +456,86 @@ class Recorder(AsyncCallbackHandler):
         if call is not None:
             self.view.llm_error(call, error)
 
-
-class Spy:
-    """Stands in for a part of the agent and reports the calls it watches."""
-
-    def __init__(
+    async def on_tool_start(
         self,
-        target: Any,
-        view: View,
-        service: str,
-        describe: dict[str, Callable[[tuple, Any], str]],
+        serialized: dict[str, Any],
+        input_str: str,
+        *,
+        run_id: UUID,
+        parent_run_id: UUID | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        inputs: dict[str, Any] | None = None,
+        **kwargs: Any,
     ) -> None:
-        self._target = target
-        self._view = view
-        self._service = service
-        self._describe = describe
-
-    def __getattr__(self, name: str) -> Any:
-        attribute = getattr(self._target, name)
-        describe = self._describe.get(name)
-        if describe is None:
-            return attribute
-
-        async def watched(*args: Any, **kwargs: Any) -> Any:
-            started = time.monotonic()
-            try:
-                result = await attribute(*args, **kwargs)
-            except Exception as error:
-                seconds = time.monotonic() - started
-                text = f"failed: {type(error).__name__}"
-                self._view.tool(self._service, text, seconds, ok=False)
-                raise
-            seconds = time.monotonic() - started
-            self._view.tool(self._service, describe(args, result), seconds)
-            return result
-
-        return watched
-
-
-def watch(view: View) -> Callable[[Deps], Deps]:
-    """Wrap the outside services so that each call shows in the tree."""
-
-    def wrap(deps: Deps) -> Deps:
-        return replace(
-            deps,
-            papers=Spy(
-                deps.papers,
-                view,
-                "arXiv",
-                {
-                    "search": lambda a, r: f'search "{a[0]}" → {len(r)} papers',
-                    "find_titles": lambda a, r: (
-                        f"look up {len(a[0])} titles → {len(r)} exist"
-                    ),
-                },
-            ),
-            library=Spy(
-                deps.library,
-                view,
-                "Weaviate",
-                {
-                    "search": lambda a, r: (
-                        f'hybrid search "{a[0]}" → {len(r)} passages '
-                        f"from {len({p.arxiv_id for p in r})} papers"
-                    ),
-                },
-            ),
-            citations=Spy(
-                deps.citations,
-                view,
-                "Semantic Scholar",
-                {
-                    "enrich": lambda a, r: (
-                        f"citation counts for {len(a[0])} papers → "
-                        f"{sum(p.citation_count is not None for p in r)} found"
-                    ),
-                },
-            ),
-            indexer=Spy(
-                deps.indexer,
-                view,
-                "Indexer",
-                {
-                    "submit": lambda a, r: (
-                        f"{len(a[0])} new papers go into Weaviate in the background"
-                    ),
-                },
-            ),
+        name = (serialized or {}).get("name") or kwargs.get("name") or "tool"
+        args = inputs if isinstance(inputs, dict) else parse_result(input_str)
+        call = ToolCall(
+            started=time.monotonic(),
+            name=name,
+            args=args,
+            label=(metadata or {}).get("researcher") or "",
         )
+        self.tools[run_id] = call
+        self.view.tool_start(call)
 
-    return wrap
+    async def on_tool_end(self, output: Any, *, run_id: UUID, **_: Any) -> None:
+        call = self.tools.pop(run_id, None)
+        if call is not None:
+            self.view.tool_end(call, output)
+
+    async def on_tool_error(
+        self, error: BaseException, *, run_id: UUID, **_: Any
+    ) -> None:
+        call = self.tools.pop(run_id, None)
+        if call is not None:
+            self.view.tool_error(call, error)
+
+
+def question_panel(value: dict[str, Any]) -> Panel:
+    """The agent's pause: a question, or the research brief to approve."""
+    kind = value.get("type", "clarification")
+    return Panel(
+        Text(str(value.get("question", ""))),
+        title=QUESTION_TITLES.get(kind, QUESTION_TITLES["clarification"]),
+        title_align="left",
+        border_style="bold blue",
+        padding=(0, 1),
+    )
+
+
+def _short_args(args: dict[str, Any]) -> str:
+    """The arguments that say what a paper tool looked for."""
+    parts = []
+    for key in ("arxiv_id", "query", "question"):
+        if args.get(key):
+            value = str(args[key])
+            parts.append(value if key == "arxiv_id" else f'"{value}"')
+    if args.get("titles"):
+        parts.append(f"{len(args['titles'])} titles")
+    start, end = args.get("start_date"), args.get("end_date")
+    if start and end:
+        parts.append(f"{start} to {end}")
+    elif start or end:
+        parts.append(f"from {start}" if start else f"until {end}")
+    return _short(" ".join(parts), ARGS_CHARS) if parts else "-"
+
+
+def _short_result(text: str) -> tuple[str, bool]:
+    """What a paper tool returned, in a few words, and whether it worked."""
+    result = parse_result(text)
+    if not result:
+        return _short(text, 80) or "no result", True
+    if result.get("error"):
+        return f"error: {_short(str(result['error']), 80)}", False
+    parts = []
+    if "papers" in result:
+        parts.append(f"{len(result['papers'] or [])} papers")
+    if "passages" in result:
+        parts.append(f"{len(result['passages'] or [])} passages")
+    if result.get("note"):
+        parts.append(f"note: {_short(str(result['note']), 60)}")
+    return ", ".join(parts) or "nothing", True
 
 
 def _table(*columns: str) -> Table:
@@ -573,7 +654,7 @@ class Session:
         final: dict[str, Any] = {}
 
         while True:
-            waiting_for = None
+            waiting_for: dict[str, Any] | None = None
             with console.status(Text("starting", style="dim")) as status:
                 view.status = status
                 try:
@@ -582,7 +663,7 @@ class Session:
                     ):
                         for node, values in update.items():
                             if node == "__interrupt__":
-                                waiting_for = values[0].value["question"]
+                                waiting_for = values[0].value
                             elif node in SHOWN_NODES:
                                 view.node_end(node, values or {})
                                 if node == "write":
@@ -592,16 +673,10 @@ class Session:
             if waiting_for is None:
                 break
             console.print()
-            console.print(
-                Panel(
-                    Text(waiting_for),
-                    title="Agent asks",
-                    title_align="left",
-                    border_style="bold blue",
-                    padding=(0, 1),
-                )
-            )
-            answer = await self.input.ask("You", "Your answer (Enter to skip)")
+            console.print(question_panel(waiting_for))
+            kind = waiting_for.get("type", "clarification")
+            hint = ANSWER_HINTS.get(kind, ANSWER_HINTS["clarification"])
+            answer = await self.input.ask("You", hint)
             graph_input = Command(resume=answer or "")
 
         self._finish(question, thread_id, final)
@@ -624,7 +699,7 @@ class Session:
         line = (
             f"{seconds:.0f}s · {totals.llm_calls} model calls · "
             f"{totals.input_tokens:,} → {totals.output_tokens:,} tokens · "
-            f"{totals.tool_calls} service calls"
+            f"{totals.tool_calls} tool calls"
         )
         if totals.kwh:
             line += f" · {totals.kwh * 1000:.1f} Wh · {totals.kg_co2 * 1000:.2f} g CO₂"
@@ -645,11 +720,14 @@ class Session:
             Text("model", style="dim"),
             f"{settings.llm_model}  (fallback {settings.llm_fallback_model})",
         )
-        rows.add_row(Text("library", style="dim"), "Weaviate")
+        rows.add_row(
+            Text("tools", style="dim"),
+            "MCP server papers: arXiv, OpenAlex, Weaviate library",
+        )
         rows.add_row(Text("tracing", style="dim"), "Langfuse")
         rows.add_row(
             Text("graph", style="dim"),
-            "clarify ⇄ ask → plan → search → grade → plan again or write",
+            "clarify ⇄ ask → scout → brief ⇄ you → supervisor ⇄ researchers → write",
         )
         self.console.print(
             Panel(
@@ -698,7 +776,7 @@ async def run(question: str | None, verbose: bool, details: bool) -> int:
     view = View(console, settings)
     view.details = details
     try:
-        async with open_app_graph(settings, wrap=watch(view)) as graph:
+        async with open_app_graph(settings) as graph:
             session = Session(settings, graph, tracing, view)
             session.banner()
             if question:
@@ -708,7 +786,8 @@ async def run(question: str | None, verbose: bool, details: bool) -> int:
             console.print(Text("Finishing: adding the last papers to Weaviate…", "dim"))
     finally:
         await asyncio.to_thread(tracing.close)
-    console.print(Text(f"Logs: {log_path}", style="dim"))
+    mcp_log = Path(settings.data_dir) / "logs" / "mcp.log"
+    console.print(Text(f"Logs: {log_path} · MCP server: {mcp_log}", style="dim"))
     return 0
 
 

@@ -17,11 +17,12 @@
   #status { font-weight: 600; }
   #warnings { border-left: 4px solid #e8590c; padding-left: 1.6rem; }
   #report, #citations { overflow-wrap: anywhere; }
+  #brief { margin: 0; padding: .8rem; border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font: .9rem/1.5 ui-monospace, monospace; }
 </style>
 </head>
 <body>
 <h1>Literature research agent</h1>
-<p>Ask a research question. The agent searches arXiv, checks the papers and writes a short report with sources.</p>
+<p>Ask a research question. The agent may ask a detail, then shows a research brief to confirm. Research agents then search arXiv and OpenAlex, read papers and keep the relevant ones, and the agent writes a short report with sources.</p>
 
 <form id="ask">
   <label for="token">Access token</label>
@@ -37,6 +38,7 @@
 </section>
 
 <form id="reply" hidden>
+  <pre id="brief" hidden></pre>
   <label for="answer" id="clarification"></label>
   <textarea id="answer" rows="2" maxlength="2000" required></textarea>
   <button>Answer</button>
@@ -54,6 +56,16 @@
 // Reports and paper titles are untrusted: they only enter the page as text nodes.
 const $ = (id) => document.getElementById(id);
 const POLL_MS = 5000;
+const BRIEF_HINT = "Reply OK to start, or write what to change";
+// Plain names for the numbers sent with each step.
+const COUNT_LABELS = {
+  scouted: "papers found",
+  pending: "topics assigned",
+  candidates: "papers seen",
+  kept: "papers kept",
+  citations: "papers cited",
+  round: "round",
+};
 let threadId = location.hash.slice(1);
 
 $("token").value = sessionStorage.getItem("token") || "";
@@ -122,9 +134,14 @@ function showStatus(text) {
   $("status").textContent = text;
 }
 
-function showQuestion(question) {
-  showStatus("The agent needs a detail from you.");
-  $("clarification").textContent = question;
+// `type` is "brief" when the agent shows its research brief for approval.
+function showQuestion(question, type) {
+  const isBrief = type === "brief";
+  showStatus(isBrief ? "Check the research brief before the research starts." : "The agent needs a detail from you.");
+  $("brief").hidden = !isBrief;
+  $("brief").textContent = isBrief ? question.replace(/\s*Reply OK to start, or say what to change\.\s*$/, "") : "";
+  $("clarification").textContent = isBrief ? BRIEF_HINT : question;
+  $("answer").placeholder = isBrief ? "OK" : "";
   $("reply").hidden = false;
   $("answer").value = "";
   $("answer").focus();
@@ -150,9 +167,9 @@ function handle(name, data) {
     history.replaceState(null, "", "#" + threadId);
   } else if (name === "progress") {
     $("reply").hidden = true; // only now: if the answer fails, it can be sent again
-    const counts = Object.entries(data.counts).map(([key, value]) => `${key}: ${value}`).join(", ");
+    const counts = Object.entries(data.counts).map(([key, value]) => `${COUNT_LABELS[key] || key}: ${value}`).join(", ");
     $("steps").append(element("li", counts ? `${data.message} (${counts})` : data.message));
-  } else if (name === "clarification") showQuestion(data.question);
+  } else if (name === "clarification") showQuestion(data.question, data.type);
   else if (name === "report") showReport(data);
   else if (name === "error") showStatus(data.message);
   return ["clarification", "report", "error"].includes(name);
@@ -198,7 +215,7 @@ async function poll() {
     if (response && response.status < 500) {
       if (!response.ok) return showStatus(await errorText(response));
       const view = await response.json();
-      if (view.status === "waiting") return showQuestion(view.question);
+      if (view.status === "waiting") return showQuestion(view.question, view.question_type);
       if (view.status === "failed") return showStatus("The research stopped before the end. Please ask again.");
       if (view.status !== "running") return showReport(view);
       showStatus("The research is running…");
@@ -210,7 +227,7 @@ async function poll() {
 async function run(path, body) {
   sessionStorage.setItem("token", $("token").value.trim());
   setBusy(true);
-  showStatus("Working… This can take a few minutes.");
+  showStatus("Working… The research can take up to half an hour.");
   try {
     const response = await request(path, body);
     if (!response.ok) return showStatus(await errorText(response));

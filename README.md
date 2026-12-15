@@ -50,16 +50,23 @@ uv run python -m app.cli
 ```
 
 Type a question at the `You ❯` prompt. Under it, the terminal draws the run like a
-Langfuse trace: each step of the graph, each model call (model, tokens, time), each
-call to arXiv, Weaviate and Semantic Scholar, and what the step decided (queries,
-papers found, grades with reasons, papers kept). When the agent asks something, answer
-at the prompt. The report follows, with the totals and a link to the Langfuse session;
-it is also saved in `.data/reports/`.
+Langfuse trace: each step of the graph (clarify, scout, brief, supervise, research,
+write), each model call (model, tokens, time) and each tool call, as
+`● search_openalex "query" → 8 papers   1.2s`. Researchers run in parallel, so each
+of their lines starts with the researcher's label, such as `[R1.2]`, in its own color;
+`✓ keep <id> (direct)` marks a paper it kept and `■ finished` its end. After each step
+comes what it decided: the papers of the first look, the research brief, the topics
+given to the researchers, then per researcher why it stopped, its tool calls and the
+papers it kept.
+
+When the agent asks a question, answer at the prompt. When it shows the research
+brief, reply `OK` to start or write what to change. The report follows, with the
+totals and a link to the Langfuse session; it is also saved in `.data/reports/`.
 
 `/details` shows the full prompt and answer of every model call, `/quit` leaves.
 `uv run python -m app.cli "a question"` asks one question and exits. It needs
 `LIBRARY_BACKEND=weaviate` and the Langfuse keys in `.env`. Logs go to
-`.data/logs/cli.log`.
+`.data/logs/cli.log`, and those of the MCP server `papers` to `.data/logs/mcp.log`.
 
 By default everything stays in memory or in `.data/`. To keep the library between
 restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:
