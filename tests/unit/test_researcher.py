@@ -10,6 +10,8 @@ from app.graph import prompts
 from app.graph.researcher import (
     ALREADY_DONE,
     BUDGET_SPENT,
+    KEEP_REMINDER,
+    READS_SPENT,
     Notebook,
     notebook_tools,
     parse_result,
@@ -265,3 +267,35 @@ async def test_fallback_model_answers_when_the_main_one_fails() -> None:
 
     assert outcome.task.stop_reason == "finished"
     assert outcome.task.summary == "From the backup."
+
+
+def read(arxiv_id: str, question: str) -> Any:
+    return tool_reply(tool_call("read_paper", arxiv_id=arxiv_id, question=question))
+
+
+async def test_read_budget_refuses_more_full_text_reads() -> None:
+    tools = FakePaperTools()
+    llm = model(read("2401.00001", "a"), read("2401.00002", "b"), finish("Done."))
+
+    outcome = await run_researcher(
+        llm, None, tools.tools(), BRIEF, TASK, settings(researcher_max_reads=1)
+    )
+
+    assert len(tools.called("read_paper")) == 1
+    _, messages = llm.calls[2]
+    assert messages[-1].text == READS_SPENT
+    assert outcome.task.stop_reason == "finished"
+
+
+async def test_results_carry_a_reminder_after_many_calls_without_a_kept_paper() -> None:
+    tools = FakePaperTools()
+    queries = [f"q{i}" for i in range(7)]
+    llm = model(*(search(q) for q in queries), finish("Done."))
+
+    await run_researcher(llm, None, tools.tools(), BRIEF, TASK, settings())
+
+    first = KEEP_REMINDER.split("{")[0]
+    _, early = llm.calls[1]
+    _, late = llm.calls[6]
+    assert first not in early[-1].text
+    assert first in late[-1].text

@@ -84,12 +84,15 @@ expert:
    needs every word to match, so keep its queries to 2-5 terms.
 2. Follow citations: `citing_papers` of an anchor paper, with a query, finds the
    follow-up work on exactly your topic; `references` finds the foundations.
-3. Check before you keep: when the abstract does not show what you need, use
-   `read_paper` with a precise question to read the full text.
-4. Call `keep_paper` for each paper that helps, right after you have seen it in a
-   tool result: say whether it answers the assignment directly, in part, or is
-   background, and quote the words that show it. Only papers returned by a tool
-   can be kept.
+3. Check the key evidence: when an abstract leaves open exactly what the
+   assignment needs (an ablation, a number, a comparison), use `read_paper` with a
+   precise question to read the full text.
+4. Keep as you go: call `keep_paper` as soon as a tool result shows a paper that
+   helps, judging from its abstract. Say whether it answers the assignment
+   directly, in part, or is background, and quote the words that show it. Keep
+   it again with another relevance if reading changes your view. Only papers
+   returned by a tool can be kept. Read full texts only for the few papers whose
+   abstract leaves a key point open: your budget is given with the assignment.
 5. Never run the same search twice. When a search returns nothing useful, change
    the terms or the tool.
 6. Call `finish` when your assignment is covered (usually 3 to 8 kept papers) or

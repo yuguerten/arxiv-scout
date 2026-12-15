@@ -45,8 +45,19 @@ BUDGET_SPENT = (
     "Search budget spent: no more searches. Keep the papers you need with "
     "keep_paper, then call finish."
 )
+READS_SPENT = (
+    "Reading budget spent: no more read_paper calls. Judge the other papers "
+    "from their abstracts, keep the ones that help, then finish."
+)
+KEEP_REMINDER = (
+    "\n\nReminder from the system: {calls} tool calls and no paper kept yet. "
+    "Call keep_paper now for every paper above or before that helps (you can "
+    "change its relevance later), then go on."
+)
 # Room left after the search budget for keep_paper and finish calls.
 AFTER_BUDGET_CALLS = 15
+# After this many calls without a kept paper, every result carries a reminder.
+REMIND_AFTER_CALLS = 6
 ALREADY_DONE = (
     "You already made this exact call: its result is above. Change the terms or "
     "the tool, or keep papers and finish."
@@ -116,10 +127,14 @@ class NotebookMiddleware(AgentMiddleware):
     the search budget. keep_paper and finish never count against it, so a
     researcher that runs out of searches can still keep papers and sum up."""
 
-    def __init__(self, notebook: Notebook, search_budget: int) -> None:
+    def __init__(
+        self, notebook: Notebook, search_budget: int, read_budget: int
+    ) -> None:
         super().__init__()
         self.notebook = notebook
         self.search_budget = search_budget
+        self.read_budget = read_budget
+        self.reads = 0
 
     async def awrap_tool_call(
         self,
@@ -134,11 +149,24 @@ class NotebookMiddleware(AgentMiddleware):
             return ToolMessage(ALREADY_DONE, tool_call_id=call["id"], name=call["name"])
         if self.notebook.tool_calls >= self.search_budget:
             return ToolMessage(BUDGET_SPENT, tool_call_id=call["id"], name=call["name"])
+        if call["name"] == "read_paper":
+            if self.reads >= self.read_budget:
+                return ToolMessage(
+                    READS_SPENT, tool_call_id=call["id"], name=call["name"]
+                )
+            self.reads += 1
         self.notebook.calls.add(key)
         self.notebook.tool_calls += 1
         result = await handler(request)
-        if isinstance(result, ToolMessage):
-            self.notebook.record(parse_result(result.content))
+        if not isinstance(result, ToolMessage):
+            return result
+        self.notebook.record(parse_result(result.content))
+        calls = self.notebook.tool_calls
+        if not self.notebook.kept and calls >= REMIND_AFTER_CALLS:
+            reminder = KEEP_REMINDER.format(calls=calls)
+            result = result.model_copy(
+                update={"content": result_text(result.content) + reminder}
+            )
         return result
 
 
@@ -209,7 +237,11 @@ async def run_researcher(
 ) -> ResearchOutcome:
     notebook = Notebook(topic=task.topic, period=brief.period)
     middleware: list[AgentMiddleware] = [
-        NotebookMiddleware(notebook, settings.researcher_max_tool_calls),
+        NotebookMiddleware(
+            notebook,
+            settings.researcher_max_tool_calls,
+            settings.researcher_max_reads,
+        ),
         # Backstop only: the budget above is what normally ends the searching.
         ToolCallLimitMiddleware(
             run_limit=settings.researcher_max_tool_calls + AFTER_BUDGET_CALLS,
@@ -235,6 +267,13 @@ async def run_researcher(
             as_data("assignment", assignment),
             as_data("period", _period_args(brief.period)),
             as_data("already_kept_by_other_researchers", list(already_kept)),
+            as_data(
+                "budget",
+                {
+                    "searches": settings.researcher_max_tool_calls,
+                    "full_text_reads": settings.researcher_max_reads,
+                },
+            ),
         ]
     )
     run_config: RunnableConfig = {

@@ -89,6 +89,7 @@ class Settings(BaseSettings):
     max_supervisor_rounds: int = 3
     max_parallel_researchers: int = 3
     researcher_max_tool_calls: int = 30
+    researcher_max_reads: int = 6  # read_paper is slow: full text into Weaviate
     researcher_max_model_calls: int = 25
     researcher_timeout_seconds: float = 420.0
 
