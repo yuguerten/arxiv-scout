@@ -9,11 +9,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,7 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langgraph.types import Command
 
 from app.config import Settings
-from app.graph.state import Citation
+from app.graph.state import Citation, ResearchTask
 from app.models import PaperCandidate
 from evals.gate import BaselineMismatch, compare
 from evals.metrics import (
@@ -32,7 +34,7 @@ from evals.metrics import (
     mentions_rate_limit,
     summarise,
 )
-from evals.questions import Question, base_id, load_questions
+from evals.questions import SPLITS, Question, base_id, load_questions
 from evals.report import to_markdown
 
 HERE = Path(__file__).parent
@@ -40,25 +42,57 @@ BASELINE_FILE = HERE / "baseline.json"
 # The limits are shared by all runs: DeepSeek 50 requests and 246k tokens a minute,
 # arXiv one request every 3 seconds. More runs at once would only wait or fail.
 CONCURRENCY = 2
-TIMEOUT_SECONDS = 900.0
+# A run asks questions, shows its brief, then up to 3 rounds of 3 researchers that
+# may each work for 7 minutes. 40 minutes leaves room for slow APIs.
+TIMEOUT_SECONDS = 2400.0
 MAX_PAUSES = 10  # an agent that keeps asking is stuck
 NO_MORE_ANSWERS = "I have no other preference. Please go ahead."
+BRIEF_APPROVAL = "OK"
+# Throwaway storage, for the app and for its MCP server alike.
+EVAL_STORAGE = {
+    "checkpoint_backend": "memory",
+    "paper_store_backend": "local",
+    "library_backend": "memory",
+    "indexer_backend": "off",
+}
+
+
+class Pauses:
+    """What the agent asked during one run, and what it was told."""
+
+    def __init__(self) -> None:
+        self.questions: list[str] = []  # clarifying questions
+        self.briefs: list[str] = []  # briefs shown for confirmation
+
+    def __len__(self) -> int:
+        return len(self.questions) + len(self.briefs)
 
 
 async def ask(
     graph: Any, question: Question, config: dict[str, Any]
-) -> tuple[dict[str, Any], list[str]]:
-    """Run the graph to its end, answering each clarifying question."""
-    asked: list[str] = []
+) -> tuple[dict[str, Any], Pauses]:
+    """Run the graph to its end, answering every pause.
+
+    A clarifying question gets the next written answer. A brief to confirm gets
+    "OK" and does not use up a written answer.
+    """
+    pauses = Pauses()
     answers = iter(question.clarification_answers)
     state = await graph.ainvoke({"question": question.question}, config=config)
-    while pauses := state.get("__interrupt__"):
-        if len(asked) == MAX_PAUSES:
+    while waiting := state.get("__interrupt__"):
+        if len(pauses) == MAX_PAUSES:
             raise RuntimeError(f"still asking questions after {MAX_PAUSES} answers")
-        asked.append(str(pauses[0].value.get("question", "")))
-        answer = next(answers, NO_MORE_ANSWERS)
+        value = waiting[0].value
+        value = value if isinstance(value, dict) else {"question": str(value)}
+        text = str(value.get("question", ""))
+        if value.get("type") == "brief":
+            pauses.briefs.append(text)
+            answer = BRIEF_APPROVAL
+        else:
+            pauses.questions.append(text)
+            answer = next(answers, NO_MORE_ANSWERS)
         state = await graph.ainvoke(Command(resume=answer), config=config)
-    return state, asked
+    return state, pauses
 
 
 async def run_question(
@@ -73,9 +107,9 @@ async def run_question(
     }
     started = time.monotonic()
     try:
-        state, run.clarifying_questions = await asyncio.wait_for(
-            ask(graph, question, config), timeout
-        )
+        state, pauses = await asyncio.wait_for(ask(graph, question, config), timeout)
+        run.clarifying_questions = pauses.questions
+        run.briefs = pauses.briefs
         run.status = state.get("status")
         run.report = state.get("report") or ""
         if run.status not in {"complete", "incomplete"} or not run.report.strip():
@@ -91,6 +125,11 @@ async def run_question(
             run.report, citations, set(run.final_papers)
         )
         run.warnings = state.get("warnings", [])
+        run.kept_ids = sorted({base_id(i) for i in state.get("kept", {})})
+        if "research_log" in state:
+            log = [ResearchTask.model_validate(t) for t in state["research_log"]]
+            run.research_tasks = len(log)
+            run.researcher_tool_calls = sum(task.tool_calls for task in log)
     except TimeoutError:
         run.error = f"TimeoutError: no result after {timeout:.0f} seconds"
     except Exception as error:
@@ -126,20 +165,39 @@ async def run_real_graph(questions: Sequence[Question], concurrency: int) -> lis
     from app.factory import open_app_graph
 
     with tempfile.TemporaryDirectory(prefix="evals-") as data_dir:
-        settings = Settings(
-            checkpoint_backend="memory",
-            paper_store_backend="local",
-            library_backend="memory",
-            indexer_backend="off",
-            data_dir=data_dir,
-        )
-        async with open_app_graph(settings) as graph:
-            return await run_all(graph, questions, concurrency)
+        storage = {**EVAL_STORAGE, "data_dir": data_dir}
+        # The MCP server is another process that reads the environment and `.env`:
+        # environment variables win over `.env`, so it gets the same storage.
+        with environment({name.upper(): value for name, value in storage.items()}):
+            async with open_app_graph(Settings(**storage)) as graph:
+                return await run_all(graph, questions, concurrency)
+
+
+@contextmanager
+def environment(values: dict[str, str]) -> Iterator[None]:
+    """Set environment variables, and put the old values back afterwards."""
+    old = {name: os.environ.get(name) for name in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for name, value in old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
 
 
 def select(
-    questions: list[Question], ids: str | None, limit: int | None
+    questions: list[Question],
+    ids: str | None,
+    limit: int | None,
+    split: str = "all",
 ) -> list[Question]:
+    if split != "all":
+        questions = [question for question in questions if question.split == split]
+        if not questions:
+            raise ValueError(f"no question in the {split} split")
     if ids:
         wanted = [value.strip() for value in ids.split(",") if value.strip()]
         by_id = {question.id: question for question in questions}
@@ -205,6 +263,12 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m evals.run")
     parser.add_argument("--limit", type=positive_int, help="only the first N questions")
     parser.add_argument("--ids", help="only these question ids, comma-separated")
+    parser.add_argument(
+        "--split",
+        choices=["all", *SPLITS],
+        default="all",
+        help="only the questions of this split (default: all)",
+    )
     parser.add_argument("--concurrency", type=positive_int, default=CONCURRENCY)
     parser.add_argument("--out", type=Path, default=HERE / "results")
     parser.add_argument(
@@ -228,7 +292,7 @@ def main(
 ) -> int:
     args = parse_args(argv)
     try:
-        questions = select(load_questions(), args.ids, args.limit)
+        questions = select(load_questions(), args.ids, args.limit, args.split)
         if args.gate and not baseline.exists() and not args.allow_missing_baseline:
             # Say so before paying for a full run that cannot be compared.
             return gate(questions, [], baseline, allow_missing=False)

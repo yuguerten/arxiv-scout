@@ -2,14 +2,22 @@
 
 ## Project Structure & Module Organization
 
-This repository is currently a Python project scaffold containing only `.gitignore`. As the agentic research workflow is added, keep responsibilities separated:
+The agent is a LangGraph graph in three phases: scope (a workflow with the user), research (a supervisor and tool-calling researcher agents) and write (a workflow). Keep responsibilities separated:
 
-- `src/` — application and agent implementation, organized by domain (`agents/`, `tools/`, `workflows/`, and `storage/`).
-- `tests/` — automated tests mirroring the `src/` layout.
-- `docs/` — architecture notes, prompts, and operating decisions.
+- `app/graph/` — the agent: state, graph wiring (`build.py`), steps (`nodes.py`), researcher agent (`researcher.py`), prompts and citation checks.
+- `app/research/` — paper tools as plain async functions (`paper_tools.py`) and the MCP client that starts the server.
+- `app/mcp_server.py` — MCP server `papers` (FastMCP, stdio) that serves the paper tools.
+- `app/tools/` — clients for outside APIs (arXiv, OpenAlex) and ranking.
+- `app/storage/`, `app/indexing/` — paper store (local or S3), Weaviate library, PDF indexing.
+- `app/api/`, `app/cli.py` — web API and page, terminal client.
+- `app/config.py`, `app/factory.py`, `app/ports.py` — settings, wiring, and the interfaces between them.
+- `evals/` — evaluation questions, scores, report and gate.
+- `infra/` — Terraform for AWS.
+- `tests/` — `unit/` (no network) and `integration/`; shared fakes in `tests/fakes.py`.
+- `docs/` — evaluation, deployment and system design figures.
 - `.env.example` — documented configuration names without secrets.
 
-Prefer small modules with explicit interfaces between dispatcher, researcher, critic, and persistence components.
+Prefer small modules with explicit interfaces between the graph, the paper tools, storage and the API. Never name an evaluation question or paper in `app/`.
 
 ## Build, Test, and Development Commands
 

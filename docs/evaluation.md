@@ -1,14 +1,37 @@
 # Evaluation
 
-Does the agent find good papers, and did a change make it worse? We ask it 24
+Does the agent find good papers, and did a change make it worse? We ask it 25
 questions and compare its answers with papers we already know are good.
 
 ## The questions
 
-`evals/questions.jsonl` has one question per line: 22 with known good papers (119
+`evals/questions.jsonl` has one question per line: 23 with known good papers (121
 in total) and 2 that have no good answer. Some are hard on purpose: everyday words
 instead of the paper's terms, very narrow topics, or a word with two meanings.
-Every arXiv ID and title was checked with the arXiv API.
+For the first 24 questions, every arXiv ID and title was checked with the arXiv API.
+Run `python -m evals.questions` to check the new ones.
+
+`seg-token` is a real question from a user, in their own words: "how important is
+the <SEG> embedding projection to a mask decoder?". The old agent failed it. The
+user, who works in the field, named its two known papers: LISA (2308.00692) and
+Reasoning to Attend (2412.17741). They also wrote its clarification answers.
+
+The runner answers the agent's pauses by itself. A clarifying question gets the next
+answer of `clarification_answers`, in order, then "I have no other preference". The
+brief gets "OK", which does not use up an answer.
+
+## Keep the test fair
+
+Rules for every change:
+
+- The agent never sees the questions file. No code and no prompt is written for one
+  question, and no paper or question of this file is named in `app/`.
+- The user writes the clarification answers before any run, and they are not changed
+  after seeing a result.
+- Each question has a `split`: `dev` or `holdout`. Changes are tuned on `dev` and
+  reported on `holdout` (`--split holdout`). Today every question is `dev`: holdout
+  questions still have to be written, and nobody may look at their results while
+  tuning.
 
 Two limits to keep in mind:
 
@@ -20,17 +43,18 @@ Two limits to keep in mind:
 
 | Number | Meaning |
 |---|---|
-| Known papers found, final list | Average share of the known papers the agent kept. It keeps at most 5 papers and some lists have 6, so the best possible score is 92%. |
-| Known papers found, all candidates | The same, before grading. High here and low above means the search is good and the grading throws good papers away. |
+| Known papers found, final list | Average share of the known papers in the list sent to the writer: the kept papers, ranked, at most `REPORT_PAPERS` (10). |
+| Known papers found, all candidates | The same for every paper any tool returned. High here and low above means the researchers saw good papers and did not keep them. |
 | Precision over judged papers | Good papers / (good + wrong papers). "Not measurable" until someone fills `not_relevant`. |
 | Final papers without a label | How much of the result nobody has judged. If it is high, do not trust precision. |
-| New papers per round | Do later rounds still find something? |
+| New papers per round | Do later supervisor rounds still find something? |
+| Kept, tool calls | Per question: papers the researchers kept, and the paper tool calls they made in total. |
 | Runs completed | Runs that ended with a report. A crash, a timeout or a rate limit counts as a failure, and as 0 papers found. |
 | Valid citations | Every `[n]` points to a cited paper, and every cited paper was approved. It does not check that the paper supports the sentence. |
 | Correct refusals | On the 2 no-answer questions, the agent finished and proposed no paper. |
-| Time, tokens | Time includes waiting for arXiv. Tokens come from the model provider; we do not guess a cost. |
+| Time, tokens | Time includes waiting for arXiv and OpenAlex. Tokens come from the model provider; we do not guess a cost. |
 
-The 95% range shows how much a number could move with other questions. With 24
+The 95% range shows how much a number could move with other questions. With 25
 questions it is wide, and 2 refusals out of 2 only means "somewhere above 34%".
 
 ## Run it
@@ -41,15 +65,20 @@ It needs `ALBERT_API_KEY` and calls real APIs.
 python -m evals.run --limit 3                 # quick check
 python -m evals.run                           # all questions
 python -m evals.run --ids lora,hubble-tension
+python -m evals.run --split dev               # only the dev questions
 python -m evals.run --rescore evals/results/<file>.json   # new labels, no new run
 ```
 
 Results go to `evals/results/` as JSON and Markdown. Two questions run at a time
 (`--concurrency`), because all runs share the same limits: 50 model requests a minute
-and one arXiv request every 3 seconds. The summary counts runs hit by a rate limit.
+and one arXiv request every 3 seconds. A run stops after 40 minutes. The summary
+counts runs hit by a rate limit.
 
-Runs use temporary local storage and an in-memory library. They never touch
-production, so they do not test Weaviate, S3 or DynamoDB.
+Runs use temporary local storage and an in-memory library. The MCP server gets the
+same settings through environment variables, which win over `.env`. Runs never touch
+production, so they do not test Weaviate, S3 or DynamoDB. All questions of one
+evaluation share one MCP server, so a paper read for one question can show up in
+`search_library` for another.
 
 ## Review the labels
 
@@ -86,7 +115,8 @@ have seen how much repeated runs differ, make the limits tighter.
 ## Before: the old critic
 
 The old agent approved papers with a keyword rule. `python -m evals.old_critic` applies
-an exact copy of that rule to the 119 known good papers, with their real abstracts.
+an exact copy of that rule to the 119 known good papers of the first 22 questions,
+with their real abstracts.
 
 | Questions | Known papers | Rejected | Rejected, best case |
 |---|---|---|---|

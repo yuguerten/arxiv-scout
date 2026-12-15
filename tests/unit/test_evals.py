@@ -1,6 +1,7 @@
 """Evaluation scores, gate and runner, with a fake graph and no network."""
 
 import json
+import os
 from datetime import date
 from pathlib import Path
 
@@ -9,7 +10,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from app.graph.state import Citation, Clarification, ResearchState
+from app.graph.state import (
+    Citation,
+    Clarification,
+    KeptPaper,
+    ResearchState,
+    ResearchTask,
+)
 from app.models import PaperCandidate
 from evals import run as runner
 from evals.gate import TOLERANCES, BaselineMismatch, compare
@@ -71,14 +78,25 @@ def cite(number: int, arxiv_id: str) -> Citation:
 def test_question_set_is_well_formed() -> None:
     questions = load_questions()
 
-    assert len(questions) == len({q.id for q in questions}) == 24
+    assert len(questions) == len({q.id for q in questions}) == 25
     assert sum(not q.has_answer for q in questions) == 2
     for question in questions:
         assert question.clarification_answers
         assert bool(question.relevant) == question.has_answer
         assert len(question.relevant_ids) == len(question.relevant)
         assert not question.relevant_ids & question.not_relevant_ids
-    assert set(QUERIES) == {q.id for q in questions if q.has_answer}
+    # The old critic was measured on the questions that existed before the refactor.
+    answerable = {q.id for q in questions if q.has_answer}
+    assert set(QUERIES) == answerable - {"seg-token"}
+
+
+def test_question_written_from_the_user_words() -> None:
+    by_id = {q.id: q for q in load_questions()}
+    question = by_id["seg-token"]
+
+    assert question.split == "dev"
+    assert question.reviewed
+    assert question.relevant_ids == {"2308.00692", "2412.17741"}
 
 
 def test_label_check_finds_wrong_ids_and_titles() -> None:
@@ -219,34 +237,65 @@ def test_every_gate_tolerance_names_a_score() -> None:
 # Runner
 
 
-def fake_graph(paper_by_question: dict[str, str], pauses: int = 1):
-    """Follows the contract in app/graph/state.py, with one node per phase."""
+def fake_graph(
+    paper_by_question: dict[str, str],
+    pauses: int = 1,
+    order: tuple[str, ...] | None = None,
+):
+    """Follows the contract in app/graph/state.py, with one node per phase.
 
-    def clarify(state: ResearchState) -> ResearchState:
+    `order` lists the pauses: "clarification" or "brief". By default, `pauses`
+    clarifying questions and then one brief to confirm, as the real graph does.
+    """
+
+    order = order or ("clarification",) * pauses + ("brief",)
+
+    def scope(state: ResearchState) -> ResearchState:
         answers = []
-        for index in range(pauses):
-            text = f"Which one ({index})?"
-            answer = interrupt({"type": "clarification", "question": text})
-            answers.append(Clarification(question=text, answer=answer))
-        return {"clarifications": answers}
+        brief_replies = []
+        for index, kind in enumerate(order):
+            text = f"Which one ({index})?" if kind == "clarification" else "Brief"
+            answer = interrupt({"type": kind, "question": text})
+            if kind == "brief":
+                brief_replies.append(answer)
+            else:
+                answers.append(Clarification(question=text, answer=answer))
+        return {"clarifications": answers, "brief_feedback": " ".join(brief_replies)}
+
+    def research(state: ResearchState) -> ResearchState:
+        paper_id = paper_by_question[state["question"]]  # KeyError: the agent crashes
+        return {
+            "candidates": {
+                paper_id: make_paper(f"{paper_id}v1"),
+                "other": make_paper("other"),
+            },
+            "kept": {
+                paper_id: KeptPaper(arxiv_id=paper_id, relevance="direct", reason="r")
+            },
+            "research_log": [
+                ResearchTask(topic="a", tool_calls=4, kept=[paper_id]),
+                ResearchTask(topic="b", tool_calls=3),
+            ],
+            "new_papers_per_round": [2],
+        }
 
     def write(state: ResearchState) -> ResearchState:
-        paper_id = paper_by_question[state["question"]]  # KeyError: the agent crashes
+        paper_id = paper_by_question[state["question"]]
         answers = " ".join(item.answer for item in state["clarifications"])
         return {
-            "candidates": {paper_id: make_paper(f"{paper_id}v1")},
             "approved": [make_paper(f"{paper_id}v1")],
             "citations": [cite(1, paper_id)],
-            "report": f"Answers: {answers}. Found it [1].",
-            "new_papers_per_round": [1],
+            "report": f"Answers: {answers}. Brief: {state['brief_feedback']}. [1].",
             "status": "incomplete",
         }
 
     graph = StateGraph(ResearchState)
-    graph.add_node("clarify", clarify)
+    graph.add_node("scope", scope)
+    graph.add_node("research", research)
     graph.add_node("write", write)
-    graph.add_edge(START, "clarify")
-    graph.add_edge("clarify", "write")
+    graph.add_edge(START, "scope")
+    graph.add_edge("scope", "research")
+    graph.add_edge("research", "write")
     graph.add_edge("write", END)
     return graph.compile(checkpointer=InMemorySaver())
 
@@ -259,9 +308,40 @@ async def test_runner_answers_every_pause() -> None:
 
     assert run.error is None
     assert run.clarifying_questions == ["Which one (0)?", "Which one (1)?"]
+    assert run.briefs == ["Brief"]
     assert f"first answer {runner.NO_MORE_ANSWERS}" in run.report
-    assert list(run.final_papers) == run.candidate_ids == ["2401.00001"]
+    assert f"Brief: {runner.BRIEF_APPROVAL}." in run.report
+    assert list(run.final_papers) == ["2401.00001"]
+    assert run.candidate_ids == ["2401.00001", "other"]
     assert run.citation_problems == []
+
+
+async def test_brief_confirmation_does_not_use_an_answer() -> None:
+    question = make_question("a", ("1",))
+    question.clarification_answers = ["first answer", "second answer"]
+    order = ("clarification", "brief", "clarification")
+    graph = fake_graph({question.question: "1"}, order=order)
+
+    run = await runner.run_question(graph, question)
+
+    assert "Answers: first answer second answer." in run.report
+    assert "Brief: OK." in run.report
+
+
+async def test_runner_records_the_research_work() -> None:
+    question = make_question("a", ("1",))
+
+    run = await runner.run_question(fake_graph({question.question: "1"}), question)
+
+    assert run.kept_ids == ["1"]
+    assert run.research_tasks == 2
+    assert run.researcher_tool_calls == 7
+    assert run.new_papers_per_round == [2]
+    summary = summarise([question], [run])
+    assert summary.median_tool_calls == 7
+    page = to_markdown([question], [run], summary)
+    assert "tool calls per run: median 7, most 7" in page
+    assert "| a | incomplete | 1 of 1 | 1 | 2 | 7 |" in page
 
 
 async def test_one_crash_does_not_stop_the_others() -> None:
@@ -336,6 +416,31 @@ def test_gate_does_not_blame_quality_for_a_rate_limit(
 
     assert runner.gate(two_questions, limited, baseline, allow_missing=False) == 2
     assert "rate limit" in capsys.readouterr().out
+
+
+def test_mcp_server_gets_the_throwaway_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LIBRARY_BACKEND", "weaviate")
+    monkeypatch.delenv("INDEXER_BACKEND", raising=False)
+    values = {"LIBRARY_BACKEND": "memory", "INDEXER_BACKEND": "off"}
+
+    with runner.environment(values):
+        assert os.environ["LIBRARY_BACKEND"] == "memory"
+        assert os.environ["INDEXER_BACKEND"] == "off"
+
+    assert os.environ["LIBRARY_BACKEND"] == "weaviate"
+    assert "INDEXER_BACKEND" not in os.environ
+
+
+def test_split_selects_questions() -> None:
+    questions = [make_question("a", ("1",)), make_question("b", ("2",))]
+    questions[1].split = "holdout"
+
+    assert [q.id for q in runner.select(questions, None, None)] == ["a", "b"]
+    assert [q.id for q in runner.select(questions, None, None, "holdout")] == ["b"]
+    with pytest.raises(ValueError, match="holdout"):
+        runner.select(questions[:1], None, None, "holdout")
 
 
 def test_unknown_question_id_is_refused(
