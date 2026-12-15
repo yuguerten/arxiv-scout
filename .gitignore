@@ -234,3 +234,6 @@ docs/langchain_aws_migration.pptx
 docs/system_design.excalidraw
 docs/system_design_1_agent_flow.png
 docs/system_design_2_research_loop.png
+
+# Subagent worktrees
+.claude/worktrees/

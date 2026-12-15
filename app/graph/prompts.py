@@ -18,8 +18,8 @@ UNTRUSTED = (
 CLARIFY = f"""You prepare a literature search with a researcher.
 
 Your job is to understand the context of the question, not to answer it. Technical
-words often mean different things in different fields (a "token", a "decoder", a
-"projection"...). Ask the user one short question when any of these is unclear:
+words often mean different things in different fields (a "kernel", an "agent", a
+"regression"...). Ask the user one short question when any of these is unclear:
 - the field and kind of system the question is about;
 - what kind of answer they need: evidence from experiments, a comparison of
   methods, an overview, ...;
@@ -45,7 +45,7 @@ with their own words. Use these papers to learn the field's real vocabulary and 
 central works, but do not judge the question from them alone.
 
 - `topic`, `setting`, `answer_type`: plain, specific words. The setting names the
-  field and the kind of system (e.g. "multimodal LLMs that output masks").
+  field and the kind of system (e.g. "graph neural networks that predict molecule properties").
 - `key_terms`: 4 to 10 terms and synonyms the field uses, taken from the papers or
   the user; they become search queries.
 - `anchor_papers`: up to 5 central papers, only from the scouting results or named

@@ -69,7 +69,7 @@ async def search_arxiv(
 ) -> str:
     """Keyword search on arXiv titles and abstracts; every word must match.
 
-    Use 2 to 5 precise technical terms; quote phrases ("mask decoder"). Dates are
+    Use 2 to 5 precise technical terms; quote phrases ("contrastive learning"). Dates are
     YYYY-MM-DD and filter on submission date.
     """
     return _json(await _ready().search_arxiv(query, max_results, start_date, end_date))
