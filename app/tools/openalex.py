@@ -37,6 +37,10 @@ class OpenAlexError(Exception):
     """OpenAlex refused or does not know the paper."""
 
 
+class OpenAlexNotFound(OpenAlexError):
+    """OpenAlex answered 404."""
+
+
 class OpenAlexSource:
     """One instance per process: requests are paced in memory."""
 
@@ -130,8 +134,8 @@ class OpenAlexSource:
         doi = f"10.48550/arXiv.{without_version(arxiv_id)}"
         try:
             return await self._get(f"/works/doi:{doi}", {"select": _FIELDS})
-        except OpenAlexError as error:
-            raise OpenAlexError(f"{arxiv_id} is not in OpenAlex") from error
+        except OpenAlexNotFound as error:
+            raise OpenAlexNotFound(f"{arxiv_id} is not in OpenAlex") from error
 
     async def _get(self, path: str, params: dict[str, Any]) -> dict:
         params = dict(params)
@@ -146,7 +150,7 @@ class OpenAlexSource:
                     client, "GET", self._url + path, params=params
                 )
         if response.status_code == 404:
-            raise OpenAlexError("not found")
+            raise OpenAlexNotFound("not found")
         if response.status_code in (401, 402, 403, 429):
             raise OpenAlexError(
                 f"OpenAlex refused the request ({response.status_code}): the free "
