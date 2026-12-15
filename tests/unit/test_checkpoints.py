@@ -11,7 +11,15 @@ from pydantic import BaseModel
 
 from app.checkpoints import open_checkpointer
 from app.config import Settings
-from app.graph.state import Citation, Clarification, PaperGrade, ResearchState
+from app.graph.state import (
+    AnchorPaper,
+    Citation,
+    Clarification,
+    KeptPaper,
+    ResearchBrief,
+    ResearchState,
+    ResearchTask,
+)
 from app.models import PaperCandidate, Passage, Period
 
 REGION = "eu-west-3"
@@ -27,28 +35,53 @@ PAPER = PaperCandidate(
     citation_retrieved_at=datetime(2025, 2, 1, tzinfo=UTC),
 )
 PASSAGE = Passage(arxiv_id="2501.00001", title="A paper", text="Some text")
+TASK = ResearchTask(
+    topic="t",
+    instructions="i",
+    summary="s",
+    kept=[PAPER.arxiv_id],
+    tool_calls=3,
+    stop_reason="finished",
+)
+BRIEF = ResearchBrief(
+    topic="t",
+    setting="s",
+    answer_type="evidence",
+    key_terms=["k"],
+    anchor_papers=[AnchorPaper(arxiv_id=PAPER.arxiv_id, title="A paper", why="w")],
+    subtopics=["a"],
+    exclusions=["b"],
+    period=Period(start=date(2023, 1, 1)),
+    prefer_recent=True,
+)
 FULL_STATE: ResearchState = {
     "question": "q",
     "clarifications": [Clarification(question="Which?", answer="This")],
     "refined_question": "q, this",
-    "queries": ["a"],
-    "tried_queries": ["a"],
     "period": Period(start=date(2023, 1, 1)),
     "prefer_recent": True,
-    "titles": ["LoRA"],
-    "tried_titles": ["LoRA"],
-    "well_known": ["2106.09685"],
+    "scouted": [PAPER],
+    "brief": BRIEF,
+    "brief_feedback": "",
+    "brief_revisions": 1,
+    "brief_confirmed": True,
+    "round": 1,
+    "pending": [TASK],
+    "research_log": [TASK],
+    "supervisor_done": True,
     "candidates": {PAPER.arxiv_id: PAPER},
-    "passages": {PAPER.arxiv_id: [PASSAGE]},
-    "grades": {
-        PAPER.arxiv_id: PaperGrade(
-            arxiv_id=PAPER.arxiv_id, relevant=True, score=0.9, reason="fits"
+    "kept": {
+        PAPER.arxiv_id: KeptPaper(
+            arxiv_id=PAPER.arxiv_id,
+            relevance="direct",
+            reason="fits",
+            evidence="e",
+            topic="t",
         )
     },
-    "approved": [PAPER],
-    "gaps": ["none"],
-    "round": 1,
+    "passages": {PAPER.arxiv_id: [PASSAGE]},
     "new_papers_per_round": [1],
+    "approved": [PAPER],
     "report": "Report [1]",
     "citations": [
         Citation(number=1, arxiv_id=PAPER.arxiv_id, title="A", url=PAPER.arxiv_url)

@@ -62,12 +62,12 @@ SUPERVISOR = f"""You lead a literature research. Researchers search for you; you
 decide what they look for.
 
 Read the brief and what has been found so far. Then either:
-- call `conduct_research` once per subtopic that still needs work (up to
+- call `ConductResearch` once per subtopic that still needs work (up to
   {{max_parallel}} at once, they run in parallel). Give each a precise topic and
   instructions: which terms, which anchor papers to follow through citations,
   what evidence to look for, what to avoid. Never repeat a finished topic as is:
   if one found little, assign it again with other terms or another strategy.
-- or call `research_complete` when the brief is covered: every subtopic has strong
+- or call `ResearchComplete` when the brief is covered: every subtopic has strong
   papers, the central works are found, and the evidence the user wants is there.
 
 This is round {{round}} of at most {{max_rounds}}. Do not stop before every subtopic

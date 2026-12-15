@@ -1,13 +1,20 @@
 """The parts chosen from the settings, without any network call."""
 
-import pytest
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
+import pytest
+from langchain_core.tools import BaseTool
+
+import app.factory as factory
 from app.config import Settings
 from app.factory import build_indexer, build_library, build_store, open_app_graph
+from app.graph.build import NODES
 from app.indexing.indexers import EcsIndexer, InlineIndexer, NoIndexer
 from app.storage.library import MemoryLibrary
 from app.storage.papers import LocalPaperStore, S3PaperStore
 from app.storage.weaviate_library import WeaviateLibrary
+from tests.fakes import FakePaperTools
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +57,25 @@ async def test_cloud_parts(tmp_path):
     await library.close()
 
 
-async def test_graph_opens_with_every_step(tmp_path):
-    async with open_app_graph(settings(tmp_path)) as graph:
-        steps = {"clarify", "ask", "plan", "search", "grade", "write"}
-        assert steps <= set(graph.get_graph().nodes)
+async def test_graph_opens_with_every_step(tmp_path, monkeypatch):
+    opened: list[str] = []
+
+    @asynccontextmanager
+    async def fake_paper_tools() -> AsyncIterator[list[BaseTool]]:
+        opened.append("open")
+        yield FakePaperTools().tools()
+        opened.append("closed")
+
+    monkeypatch.setattr(factory, "open_paper_tools", fake_paper_tools)
+    seen = []
+
+    def wrap(deps):
+        seen.append(deps)
+        return deps
+
+    async with open_app_graph(settings(tmp_path), wrap=wrap) as graph:
+        assert set(NODES) <= set(graph.get_graph().nodes)
+        [deps] = seen
+        assert "read_paper" in {tool.name for tool in deps.tools}
+        assert deps.agent_fallback is not None  # the default fallback model
+    assert opened == ["open", "closed"]

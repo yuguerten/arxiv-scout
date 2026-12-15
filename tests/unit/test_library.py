@@ -36,6 +36,21 @@ async def test_memory_replace_leaves_no_old_passage() -> None:
         await library.replace_paper("2401.00001", [])
 
 
+async def test_memory_search_paper_stays_inside_one_paper() -> None:
+    library = MemoryLibrary(TopicEmbeddings())
+    await library.replace_paper(
+        "2401.00001", passages("2401.00001", "cars drive", "cats sleep", "cats eat")
+    )
+    await library.replace_paper("2401.00002", passages("2401.00002", "cats purr"))
+
+    found = await library.search_paper("2401.00001v2", "cats", limit=2)
+
+    assert [p.arxiv_id for p in found] == ["2401.00001", "2401.00001"]
+    assert {p.text for p in found} == {"cats sleep", "cats eat"}
+    assert found[0].score >= found[1].score
+    assert await library.search_paper("2401.00003", "cats") == []
+
+
 def weaviate_with(insert_many: AsyncMock) -> tuple[WeaviateLibrary, AsyncMock]:
     delete_many = AsyncMock(return_value=SimpleNamespace(failed=0))
     data = SimpleNamespace(insert_many=insert_many, delete_many=delete_many)
