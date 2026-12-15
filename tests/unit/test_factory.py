@@ -68,12 +68,14 @@ async def test_graph_opens_with_every_step(tmp_path, monkeypatch):
 
     monkeypatch.setattr(factory, "open_paper_tools", fake_paper_tools)
     seen = []
+    real_build_graph = factory.build_graph
 
-    def wrap(deps):
+    def build_graph(deps, *args, **kwargs):
         seen.append(deps)
-        return deps
+        return real_build_graph(deps, *args, **kwargs)
 
-    async with open_app_graph(settings(tmp_path), wrap=wrap) as graph:
+    monkeypatch.setattr(factory, "build_graph", build_graph)
+    async with open_app_graph(settings(tmp_path)) as graph:
         assert set(NODES) <= set(graph.get_graph().nodes)
         [deps] = seen
         assert "read_paper" in {tool.name for tool in deps.tools}

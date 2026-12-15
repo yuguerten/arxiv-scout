@@ -41,6 +41,12 @@ from app.tools.arxiv import without_version
 logger = logging.getLogger(__name__)
 
 AGENT_TOOLS = ("keep_paper", "finish")
+BUDGET_SPENT = (
+    "Search budget spent: no more searches. Keep the papers you need with "
+    "keep_paper, then call finish."
+)
+# Room left after the search budget for keep_paper and finish calls.
+AFTER_BUDGET_CALLS = 15
 ALREADY_DONE = (
     "You already made this exact call: its result is above. Change the terms or "
     "the tool, or keep papers and finish."
@@ -106,11 +112,14 @@ def parse_result(content: Any) -> dict[str, Any]:
 
 
 class NotebookMiddleware(AgentMiddleware):
-    """Records the papers each tool returns, and refuses repeated calls."""
+    """Records the papers each tool returns, refuses repeated calls, and keeps
+    the search budget. keep_paper and finish never count against it, so a
+    researcher that runs out of searches can still keep papers and sum up."""
 
-    def __init__(self, notebook: Notebook) -> None:
+    def __init__(self, notebook: Notebook, search_budget: int) -> None:
         super().__init__()
         self.notebook = notebook
+        self.search_budget = search_budget
 
     async def awrap_tool_call(
         self,
@@ -123,6 +132,8 @@ class NotebookMiddleware(AgentMiddleware):
         key = call["name"] + json.dumps(call.get("args", {}), sort_keys=True).lower()
         if key in self.notebook.calls:
             return ToolMessage(ALREADY_DONE, tool_call_id=call["id"], name=call["name"])
+        if self.notebook.tool_calls >= self.search_budget:
+            return ToolMessage(BUDGET_SPENT, tool_call_id=call["id"], name=call["name"])
         self.notebook.calls.add(key)
         self.notebook.tool_calls += 1
         result = await handler(request)
@@ -198,9 +209,11 @@ async def run_researcher(
 ) -> ResearchOutcome:
     notebook = Notebook(topic=task.topic, period=brief.period)
     middleware: list[AgentMiddleware] = [
-        NotebookMiddleware(notebook),
+        NotebookMiddleware(notebook, settings.researcher_max_tool_calls),
+        # Backstop only: the budget above is what normally ends the searching.
         ToolCallLimitMiddleware(
-            run_limit=settings.researcher_max_tool_calls, exit_behavior="end"
+            run_limit=settings.researcher_max_tool_calls + AFTER_BUDGET_CALLS,
+            exit_behavior="end",
         ),
         ModelCallLimitMiddleware(
             run_limit=settings.researcher_max_model_calls, exit_behavior="end"

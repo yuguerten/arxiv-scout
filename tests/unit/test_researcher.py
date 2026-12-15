@@ -9,6 +9,7 @@ from app.config import Settings
 from app.graph import prompts
 from app.graph.researcher import (
     ALREADY_DONE,
+    BUDGET_SPENT,
     Notebook,
     notebook_tools,
     parse_result,
@@ -148,9 +149,9 @@ async def test_repeated_call_is_answered_without_running_the_tool_again() -> Non
     assert messages[-1].text == ALREADY_DONE
 
 
-async def test_tool_call_limit_stops_the_agent() -> None:
+async def test_search_budget_refuses_searches_but_lets_the_agent_finish() -> None:
     tools = FakePaperTools()
-    llm = model(search("a"), search("b"), search("c"), finish())
+    llm = model(search("a"), search("b"), search("c"), finish("Summed up."))
 
     outcome = await run_researcher(
         llm,
@@ -162,6 +163,27 @@ async def test_tool_call_limit_stops_the_agent() -> None:
     )
 
     assert [args["query"] for args in tools.called("search_openalex")] == ["a", "b"]
+    _, messages = llm.calls[3]
+    assert messages[-1].text == BUDGET_SPENT
+    assert outcome.task.stop_reason == "finished"
+    assert outcome.task.summary == "Summed up."
+
+
+async def test_hard_tool_limit_stops_an_agent_that_never_finishes() -> None:
+    tools = FakePaperTools()
+    queries = [f"q{i}" for i in range(20)]
+    llm = model(*(search(q) for q in queries))
+
+    outcome = await run_researcher(
+        llm,
+        None,
+        tools.tools(),
+        BRIEF,
+        TASK,
+        settings(researcher_max_tool_calls=2, researcher_max_model_calls=40),
+    )
+
+    assert len(tools.called("search_openalex")) == 2
     assert outcome.task.stop_reason == "limit reached"
     assert outcome.task.summary == "Stopped before finishing; no paper kept."
 
