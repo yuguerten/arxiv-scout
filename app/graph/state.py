@@ -89,6 +89,15 @@ class Citation(BaseModel):
     url: str
 
 
+class Finding(BaseModel):
+    """A sentence of the report that a guardrail could not confirm."""
+
+    check: Literal["quote", "claim"]
+    sentence: str  # exactly as in the report
+    problem: str
+    detail: str = ""  # the quote, or the reason the judge gave
+
+
 class ResearchState(TypedDict, total=False):
     question: str
     clarifications: list[Clarification]

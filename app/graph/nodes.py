@@ -18,27 +18,38 @@ from collections.abc import Awaitable
 from datetime import date
 from typing import Any, TypeVar
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain.agents import create_agent
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.types import interrupt
+from openai import RateLimitError
 from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.graph import prompts
-from app.graph.citations import cited_numbers, normalize_citations, strip_citations
+from app.graph.citations import cited_numbers, strip_citations
+from app.graph.guardrails import (
+    ClaimGuardrail,
+    NumbersGuardrail,
+    QuoteGuardrail,
+    Source,
+    add_findings,
+)
 from app.graph.prompts import as_data
 from app.graph.researcher import parse_result, run_researcher
 from app.graph.state import (
     AnchorPaper,
     Citation,
     Clarification,
+    Finding,
     KeptPaper,
     ResearchBrief,
     ResearchState,
     ResearchTask,
 )
-from app.llm import NoAnswerError, ask_structured, ask_text
+from app.indexing.pdf import extract_text
+from app.llm import NoAnswerError, ask_structured
 from app.models import PaperCandidate, Period
 from app.ports import Deps
 from app.research.paper_tools import paper_from_json
@@ -468,7 +479,7 @@ class ResearchNodes:
                 "status": "incomplete",
             }
         state = {**state, "approved": approved}
-        report, problems = await self._write_report(state)
+        report, checks, problems = await self._write_report(state)
         used = cited_numbers(report)
         citations = [
             Citation(
@@ -486,9 +497,12 @@ class ResearchNodes:
         await self._save(state, problems)
         direct = sum(state["kept"][p.arxiv_id].relevance == "direct" for p in approved)
         enough = len(approved) >= self._settings.max_papers and direct > 0
+        report = f"{report}\n\n## References\n\n{references}"
+        if checks:
+            report += f"\n\n## Automatic checks\n\n{checks}"
         return {
             "approved": approved,
-            "report": f"{report}\n\n## References\n\n{references}",
+            "report": report,
             "citations": citations,
             "status": "complete" if enough else "incomplete",
             "warnings": _warn(state, *problems),
@@ -517,8 +531,12 @@ class ResearchNodes:
             for paper in ranked[: self._settings.report_papers]
         ]
 
-    async def _write_report(self, state: ResearchState) -> tuple[str, list[str]]:
-        """Return a report that cites only approved papers, and any problem met."""
+    async def _write_report(self, state: ResearchState) -> tuple[str, str, list[str]]:
+        """Return the report, the result of its checks, and any problem met.
+
+        The writer is an agent without tools: LangChain attaches guardrails to
+        agents, as middleware.
+        """
 
         approved = state["approved"]
         kept = state["kept"]
@@ -548,38 +566,84 @@ class ResearchNodes:
             for task in state["research_log"]
         ]
         brief = state["brief"]
-        messages = _chat(
-            prompts.WRITE,
+        question = [
             as_data("user_question", state["question"]),
             as_data("brief", brief.as_text() if brief else state["refined_question"]),
-            as_data("research_notes", notes),
-            as_data("papers", shown),
+        ]
+        message = "\n\n".join(
+            [*question, as_data("research_notes", notes), as_data("papers", shown)]
         )
-        llm = self._deps.report_llm or self._deps.llm
-        report = ""
         problems: list[str] = []
+        sources = await self._sources(state, problems)
+        numbers = NumbersGuardrail(valid)
+        writer = create_agent(
+            self._deps.report_llm or self._deps.llm,
+            system_prompt=prompts.WRITE,
+            # `after_agent` hooks run from the last to the first: quotes, then claims.
+            middleware=[
+                numbers,
+                ClaimGuardrail(
+                    self._deps.llm, sources, self._settings.claim_check_timeout_seconds
+                ),
+                QuoteGuardrail(sources, not_quotes="\n".join(question)),
+            ],
+            name="writer",
+        )
+        findings: list[Finding] = []
+        notes_on_checks: list[str] = []
         try:
-            report = normalize_citations(await ask_text(llm, messages))
-            problem = _citation_problem(report, valid)
-            if problem:
-                repair = prompts.REPAIR.format(problem=problem, valid=sorted(valid))
-                messages += [AIMessage(report or "(no answer)"), HumanMessage(repair)]
-                report = normalize_citations(await ask_text(llm, messages))
-        except NoAnswerError as error:
-            problems.append(f"Report not finished: {error}")
+            result = await writer.ainvoke({"messages": [HumanMessage(message)]})
+            report = result["messages"][-1].text
+            findings = result.get("findings", [])
+            notes_on_checks = result.get("check_notes", [])
+        except RateLimitError:
+            report = numbers.draft  # the first version, when the repair failed
+            problems.append("Report not finished: LLM rate limit reached")
 
         invalid = cited_numbers(report) - valid
-        if invalid:
-            report = strip_citations(report, invalid)
-            problems.append(f"Removed citations to unknown papers: {sorted(invalid)}")
-        if not cited_numbers(report):
+        if not cited_numbers(report) - invalid:
             # Text without any source cannot be checked, so it is not shown.
             problems.append("No cited report: only the paper list is shown")
             report = "Papers found for this question:\n\n" + "\n".join(
                 f"- {paper.title} [{number}]"
                 for number, paper in enumerate(approved, start=1)
             )
-        return report, problems
+            return report, "", problems
+        report, checks = add_findings(report, findings, notes_on_checks)
+        if invalid:
+            report = strip_citations(report, invalid)
+            checks = strip_citations(checks, invalid)
+            problems.append(f"Removed citations to unknown papers: {sorted(invalid)}")
+        doubtful = len({finding.sentence for finding in findings})
+        if doubtful:
+            problems.append(
+                f"Not confirmed by their source: {doubtful} sentence(s) of the "
+                "report, marked \u26a0"
+            )
+        return report, checks, problems
+
+    async def _sources(self, state: ResearchState, problems: list[str]) -> list[Source]:
+        """The papers of the report with their full text, when it was saved."""
+
+        async def full_text(paper: PaperCandidate) -> str:
+            pdf = await self._deps.store.get_pdf(paper.arxiv_id)
+            return await asyncio.to_thread(extract_text, pdf) if pdf else ""
+
+        sources = []
+        for number, paper in enumerate(state["approved"], start=1):
+            text = await _attempt(
+                full_text(paper), "", f"Paper {paper.arxiv_id} was not read", problems
+            )
+            passages = state["passages"].get(paper.arxiv_id, [])
+            sources.append(
+                Source(
+                    number=number,
+                    title=paper.title,
+                    abstract=paper.abstract,
+                    text=text or "\n".join(passage.text for passage in passages),
+                )
+            )
+        return sources
 
     async def _save(self, state: ResearchState, problems: list[str]) -> None:
         """Save the approved papers, and index those not read in full yet."""
@@ -676,15 +740,6 @@ async def _attempt(
         reason = "rate limit" if limited else type(error).__name__
         problems.append(f"{problem} ({reason})")
         return default
-
-
-def _citation_problem(report: str, valid: set[int]) -> str | None:
-    cited = cited_numbers(report)
-    if not cited:
-        return "there is no citation"
-    if cited - valid:
-        return f"unknown numbers {sorted(cited - valid)}"
-    return None
 
 
 def _nothing_found(state: ResearchState) -> str:

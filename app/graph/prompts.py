@@ -110,6 +110,12 @@ notes provided: no outside facts, papers, numbers or links. Put the paper's numb
 in square brackets after every claim, for example [1] or [1][3], and use square
 brackets for nothing else. Do not add a list of references: it is added for you.
 
+Back each main finding with a short quote from the abstract or the passages of the
+paper: 5 to 25 words between double quotation marks, copied word for word in the
+paper's language, followed by its number. Use quotation marks for nothing else. Code
+looks for these words in the paper. Credit each finding to the paper that reports it:
+when a paper is named in the notes but has no number, do not give it another paper's.
+
 Be exactly as confident as the evidence:
 - Say what each paper shows, not what it implies. Do not turn "this method works
   without X" into "X is not important".
@@ -126,6 +132,24 @@ REPAIR = """Your report has a citation problem: {problem}.
 
 Valid numbers are {valid}. Send the full corrected report. Remove a claim when no
 paper supports it."""
+
+
+CHECK_CLAIMS = f"""You check the citations of a literature report against one paper.
+
+You get the report for context, the paper, and the sentences of the report that cite
+it. For each sentence, decide from the paper alone, not from what you know:
+- supported: the paper says it, in any words or language, or it follows directly.
+- contradicted: the paper says something incompatible.
+- not_found: the paper does not say it, or the sentence credits this paper with the
+  method, result or number of another one.
+
+A sentence can cite several papers: judge only what it credits to this paper, and
+ignore the parts about the others. Rounded numbers, summaries and simple comparisons
+are fine. When the sentence says that the paper lacks something, it is supported
+unless the paper shows otherwise. First copy the decisive words of the paper in
+"evidence", then give the verdict. Return one verdict per sentence id.
+
+{UNTRUSTED}"""
 
 
 def as_data(tag: str, value: Any) -> str:

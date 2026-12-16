@@ -4,7 +4,7 @@
 
 The agent is a LangGraph graph in three phases: scope (a workflow with the user), research (a supervisor and tool-calling researcher agents) and write (a workflow). Keep responsibilities separated:
 
-- `app/graph/` — the agent: state, graph wiring (`build.py`), steps (`nodes.py`), researcher agent (`researcher.py`), prompts and citation checks.
+- `app/graph/` — the agent: state, graph wiring (`build.py`), steps (`nodes.py`), researcher agent (`researcher.py`), prompts, citation checks and report guardrails (`guardrails.py`).
 - `app/research/` — paper tools as plain async functions (`paper_tools.py`) and the MCP client that starts the server.
 - `app/mcp_server.py` — MCP server `papers` (FastMCP, stdio) that serves the paper tools.
 - `app/tools/` — clients for outside APIs (arXiv, OpenAlex) and ranking.

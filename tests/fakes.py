@@ -299,9 +299,13 @@ class FakeOpenAlex:
 
 class FakeStore:
     def __init__(
-        self, papers: Sequence[PaperCandidate] = (), broken_ids: Sequence[str] = ()
+        self,
+        papers: Sequence[PaperCandidate] = (),
+        broken_ids: Sequence[str] = (),
+        pdfs: dict[str, bytes] | None = None,
     ) -> None:
         self.papers = {paper.arxiv_id: paper for paper in papers}
+        self.pdfs = pdfs or {}
         self.broken_ids = broken_ids
 
     async def save_paper(self, paper: PaperCandidate) -> None:
@@ -311,6 +315,9 @@ class FakeStore:
 
     async def get_paper(self, arxiv_id: str) -> PaperCandidate | None:
         return self.papers.get(arxiv_id)
+
+    async def get_pdf(self, arxiv_id: str) -> bytes | None:
+        return self.pdfs.get(arxiv_id)
 
 
 class FakeLibrary:

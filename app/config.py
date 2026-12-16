@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     researcher_max_model_calls: int = 25
     researcher_timeout_seconds: float = 420.0
 
+    # Guardrail on the report: time for the second model to check one paper
+    claim_check_timeout_seconds: float = 150.0
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -107,7 +107,7 @@ async def ask_text(
         reply = await llm.ainvoke(list(messages), **options)
     except RateLimitError as error:  # after the client's own retries and fallback
         raise NoAnswerError("LLM rate limit reached") from error
-    return _without_reasoning(reply.text)
+    return without_reasoning(reply.text)
 
 
 async def ask_structured(
@@ -160,7 +160,7 @@ def _with_instructions(
     return [SystemMessage(instructions), first, *rest]
 
 
-def _without_reasoning(text: str) -> str:
+def without_reasoning(text: str) -> str:
     # Some servers drop the opening tag, so cut at the last closing one.
     return re.split(r"</think(?:ing)?>", text)[-1].strip()
 

@@ -50,7 +50,7 @@ Two limits to keep in mind:
 | New papers per round | Do later supervisor rounds still find something? |
 | Kept, tool calls | Per question: papers the researchers kept, and the paper tool calls they made in total. |
 | Runs completed | Runs that ended with a report. A crash, a timeout or a rate limit counts as a failure, and as 0 papers found. |
-| Valid citations | Every `[n]` points to a cited paper, and every cited paper was approved. It does not check that the paper supports the sentence. |
+| Valid citations | Every `[n]` points to a cited paper, and every cited paper was approved. It does not check that the paper supports the sentence: the report guardrails do. |
 | Correct refusals | On the 2 no-answer questions, the agent finished and proposed no paper. |
 | Time, tokens | Time includes waiting for arXiv and OpenAlex. Tokens come from the model provider; we do not guess a cost. |
 

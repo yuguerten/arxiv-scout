@@ -6,7 +6,7 @@ The agent first makes sure it understands your question. It asks about the conte
 it needs to, takes a quick look at the literature with your own words, and shows you a
 research brief. You approve the brief or correct it. Then research agents search arXiv
 and OpenAlex, follow citations, read full texts and keep the papers that answer the
-brief. A last step writes the report, and code checks every citation.
+brief. A last step writes the report, and guardrails compare it with the papers it cites.
 
 Built with LangGraph, LangChain, MCP, FastAPI, Weaviate and Langfuse. The AWS deployment
 is written in Terraform and has not been run yet.
@@ -40,7 +40,7 @@ after it stay a workflow. The design follows LangChain's
    supervise <-> research      up to 3 rounds, up to 3 researchers at once
 
 3. Write, a workflow
-   write -> report with checked citations
+   write -> check quotes -> check claims -> report
 ```
 
 **1. Scope.** The run pauses for you at most three times: up to two questions, then
@@ -66,8 +66,8 @@ the brief.
 researcher gave, then citations, then a bonus for anchor papers. Recent work gets the
 bonus instead only when you ask for it. Up to 10 papers go to the model, with the
 evidence and the full-text passages the researchers read. The report may cite only
-these papers, by number. Code removes any other number. If nothing is cited,
-you get the paper list instead of a report. Kept papers are saved and indexed.
+these papers, by number. If nothing is cited, you get the paper list instead of a
+report. Then the guardrails below check it. Kept papers are saved and indexed.
 
 ### Guardrails in code
 
@@ -88,8 +88,25 @@ The model decides what to search. Code decides what is allowed.
 - The report is "complete" only with at least 5 kept papers, one of which answers the
   question directly. Otherwise it is "incomplete".
 
-The code checks citation numbers. It does not check that a paper supports the sentence
-that cites it, so read the paper before you rely on a claim.
+### Guardrails on the report
+
+The writer is a LangChain agent without tools, and its guardrails are LangChain
+middleware (`app/graph/guardrails.py`). They run one after the other:
+
+| Guardrail | Kind | What it checks |
+|---|---|---|
+| Numbers | code | Every `[n]` is a paper of the list. The writer gets one repair, then code removes the number |
+| Quotes | code | The words between quotation marks are in the cited paper. It also finds a quote credited to the wrong paper |
+| Claims | second model | For each cited paper, a model reads the paper and judges every sentence that cites it: supported, contradicted or not found |
+
+A sentence that fails the quote or claim check stays in the report, followed by ⚠. The
+"Automatic checks" section at the end gives the reason. The report is not rewritten,
+because a rewrite can damage citations that were right. If a check cannot run, the report
+says so.
+
+A paper that was read is checked against its full text, the others against their abstract.
+The claim check is made by a model, so it can be wrong: read the paper before you rely on
+a claim.
 
 ### Paper tools: the MCP server
 
@@ -231,7 +248,7 @@ questions, each in a `dev` or `holdout` split (`--split`). The agent never sees 
 
 | Path | Content |
 |---|---|
-| `app/graph/` | The agent: state, steps, researcher, prompts, citation checks |
+| `app/graph/` | The agent: state, steps, researcher, prompts, report guardrails |
 | `app/research/` | Paper tools and the MCP client |
 | `app/mcp_server.py` | MCP server `papers` |
 | `app/tools/` | arXiv and OpenAlex clients, ranking |

@@ -1,5 +1,7 @@
 """The whole graph, with scripted models and fake paper tools."""
 
+import json
+import re
 from datetime import date
 from typing import Any
 
@@ -99,6 +101,23 @@ def paper_tools() -> FakePaperTools:
     )
 
 
+def confirm_all(messages: list[Any]) -> dict[str, Any]:
+    """The judge finds every sentence supported."""
+
+    return {
+        "verdicts": [
+            {"sentence": sentence["id"], "verdict": "supported"}
+            for sentence in sent_data(messages, "sentences")
+        ]
+    }
+
+
+def sent_data(messages: list[Any], tag: str) -> Any:
+    return json.loads(
+        re.search(rf"<{tag}>(.*?)</{tag}>", messages[1].text)[1]  # type: ignore[index]
+    )
+
+
 def script(**replies: Any) -> FakeChatModel:
     default: dict[str, Any] = {
         "clarify": [CLEAR],
@@ -106,6 +125,7 @@ def script(**replies: Any) -> FakeChatModel:
         "supervisor": [conduct("s1", "s2"), complete()],
         "researcher": by_topic(researchers()),
         "write": ["A works [1]. B helps in part [2]."],
+        "check": confirm_all,
     }
     keys = {
         "clarify": prompts.CLARIFY,
@@ -113,6 +133,7 @@ def script(**replies: Any) -> FakeChatModel:
         "supervisor": SUPERVISOR,
         "researcher": prompts.RESEARCHER,
         "write": prompts.WRITE,
+        "check": prompts.CHECK_CLAIMS,
     }
     return FakeChatModel(
         script={keys[name]: value for name, value in (default | replies).items()}
@@ -375,3 +396,47 @@ async def test_tool_errors_in_scouting_become_warnings() -> None:
 def test_supervisor_prompt_names_the_tools_it_gets() -> None:
     for tool in (ConductResearch, ResearchComplete):
         assert f"`{tool.__name__}`" in prompts.SUPERVISOR
+
+
+async def test_doubtful_sentence_is_marked_and_explained_but_kept() -> None:
+    def judge(messages: list[Any]) -> dict[str, Any]:
+        verdicts = confirm_all(messages)["verdicts"]
+        if sent_data(messages, "paper")["number"] == 2:
+            verdicts[0] |= {"verdict": "not_found", "reason": "B is not about this."}
+        return {"verdicts": verdicts}
+
+    result, _ = await run(script(check=judge))
+
+    report = result["report"]
+    assert "A works [1]. B helps in part [2]. \u26a0" in report
+    assert "not confirmed by [2] (B is not about this.)" in report
+    assert "Claims: 1 of 2 cited sentences are confirmed." in report
+    assert any("1 sentence(s)" in warning for warning in result["warnings"])
+    assert result["status"] == "complete"
+
+
+async def test_quote_credited_to_the_wrong_paper_is_marked() -> None:
+    tools = FakePaperTools(
+        {
+            "search_openalex": {
+                "q1": [make_paper(A, abstract="Pooling averages the whole series.")],
+                "q2": [make_paper(B, abstract="Distillation needs a large teacher.")],
+            }
+        }
+    )
+    quote = "Pooling averages the whole series"
+    llm = script(write=[f'It says "{quote}" [2]. It says "{quote}" [1].'])
+
+    result, _ = await run(llm, tools=tools.tools())
+
+    assert f'It says "{quote}" [2]. \u26a0 It says "{quote}" [1].\n' in result["report"]
+    assert "the quoted words are in [1], not in [2]" in result["report"]
+    assert "Quotes: 1 of 2 are word for word" in result["report"]
+
+
+async def test_failing_judge_keeps_the_report_and_says_so() -> None:
+    result, _ = await run(script(check=lambda _: ValueError("judge is down")))
+
+    assert "A works [1]. B helps in part [2]." in result["report"]
+    assert "Claims: 0 of 2" in result["report"]
+    assert "2 could not be checked completely" in result["report"]
