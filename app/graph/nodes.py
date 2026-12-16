@@ -555,15 +555,16 @@ class ResearchNodes:
             as_data("research_notes", notes),
             as_data("papers", shown),
         )
+        llm = self._deps.report_llm or self._deps.llm
         report = ""
         problems: list[str] = []
         try:
-            report = normalize_citations(await ask_text(self._deps.llm, messages))
+            report = normalize_citations(await ask_text(llm, messages))
             problem = _citation_problem(report, valid)
             if problem:
                 repair = prompts.REPAIR.format(problem=problem, valid=sorted(valid))
                 messages += [AIMessage(report or "(no answer)"), HumanMessage(repair)]
-                report = normalize_citations(await ask_text(self._deps.llm, messages))
+                report = normalize_citations(await ask_text(llm, messages))
         except NoAnswerError as error:
             problems.append(f"Report not finished: {error}")
 

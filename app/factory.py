@@ -19,7 +19,7 @@ from app.embeddings import build_embeddings
 from app.graph import build_graph
 from app.indexing.indexers import EcsIndexer, InlineIndexer, NoIndexer
 from app.indexing.pipeline import IndexingPipeline
-from app.llm import build_chat_model, build_chat_models
+from app.llm import build_chat_model, build_chat_models, build_report_model
 from app.ports import Deps, Indexer, Library, PaperStore
 from app.research.mcp_client import open_paper_tools
 from app.storage.library import MemoryLibrary
@@ -71,6 +71,7 @@ async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph
                 llm=llm,
                 agent_llm=agent_llm,
                 agent_fallback=agent_fallback,
+                report_llm=build_report_model(settings),
                 tools=tools,
                 store=store,
                 indexer=indexer,

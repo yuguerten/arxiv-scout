@@ -80,3 +80,4 @@ class Deps:
     store: PaperStore
     indexer: Indexer
     agent_fallback: BaseChatModel | None = None
+    report_llm: BaseChatModel | None = None  # writes the report; `llm` when None
