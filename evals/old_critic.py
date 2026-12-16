@@ -141,10 +141,10 @@ def main() -> None:
             best_case_rejected(query, papers),
         ]
         print(f"| {question.id} | {counts[0]} | {counts[1]} | {counts[2]} |")
-        for group in (question.difficulty, "all"):
+        for group in (question.kind, "all"):
             totals[group] = [a + b for a, b in zip(totals[group], counts, strict=True)]
 
-    print("\n| Difficulty | Known papers | Rejected | Rejected, best case |")
+    print("\n| Kind | Known papers | Rejected | Rejected, best case |")
     print("|---|---|---|---|")
     for group, (known, lost, best) in sorted(totals.items()):
         print(

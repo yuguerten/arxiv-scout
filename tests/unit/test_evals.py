@@ -17,35 +17,54 @@ from app.graph.state import (
     ResearchState,
     ResearchTask,
 )
-from app.models import PaperCandidate
+from app.models import PaperCandidate, Period
+from evals import judge as judging
 from evals import run as runner
+from evals.checks import body, check_run, language
+from evals.facts import FactCheck, FactChecks, check_facts
 from evals.gate import TOLERANCES, BaselineMismatch, compare
 from evals.metrics import (
-    Run,
     citation_problems,
-    is_correct_refusal,
     mean_score,
     recall,
     share_score,
     summarise,
 )
 from evals.old_critic import QUERIES, best_case_rejected, old_critic_approves
-from evals.questions import LabelledPaper, Question, label_problems, load_questions
+from evals.questions import (
+    Expect,
+    Fact,
+    LabelledPaper,
+    Proof,
+    Question,
+    label_problems,
+    load_questions,
+    quote_problems,
+)
 from evals.report import to_markdown
+from evals.runs import Run, is_correct_refusal
 
 
 def make_question(
-    name: str, relevant: tuple[str, ...] = (), not_relevant: tuple[str, ...] = ()
+    name: str,
+    relevant: tuple[str, ...] = (),
+    not_relevant: tuple[str, ...] = (),
+    **fields,
 ) -> Question:
     return Question(
         id=name,
         question=f"Question {name}?",
         clarification_answers=["first answer"],
-        topic="test",
-        difficulty="easy" if relevant else "no-answer",
+        field="computer science",
+        kind=fields.pop("kind", "plain" if relevant else "no-answer"),
         relevant=[LabelledPaper(id=i, title=i) for i in relevant],
         not_relevant=[LabelledPaper(id=i, title=i) for i in not_relevant],
+        **fields,
     )
+
+
+def make_fact(text: str, must: bool = True, quote: str = "words") -> Fact:
+    return Fact(text=text, must=must, proofs=[Proof(paper="1", quote=quote)])
 
 
 def make_run(name: str, *final: str, **fields) -> Run:
@@ -78,16 +97,17 @@ def cite(number: int, arxiv_id: str) -> Citation:
 def test_question_set_is_well_formed() -> None:
     questions = load_questions()
 
-    assert len(questions) == len({q.id for q in questions}) == 25
-    assert sum(not q.has_answer for q in questions) == 2
+    assert len(questions) == len({q.id for q in questions})
+    assert {q.split for q in questions if q.quick} == {"dev"}
     for question in questions:
         assert question.clarification_answers
-        assert bool(question.relevant) == question.has_answer
+        assert not (question.must_refuse and question.relevant)
+        assert question.must_refuse or question.facts or question.must_not_say
+        assert set(question.expect.cite) <= question.relevant_ids
         assert len(question.relevant_ids) == len(question.relevant)
         assert not question.relevant_ids & question.not_relevant_ids
     # The old critic was measured on the questions that existed before the refactor.
-    answerable = {q.id for q in questions if q.has_answer}
-    assert set(QUERIES) == answerable - {"seg-token"}
+    assert set(QUERIES) <= {q.id for q in questions if q.has_answer}
 
 
 def test_question_written_from_the_user_words() -> None:
@@ -107,6 +127,209 @@ def test_label_check_finds_wrong_ids_and_titles() -> None:
     problems = label_problems([question], papers)
 
     assert problems == ["a: 2 is titled 'Paper 2'", "a: 3 is not on arXiv"]
+
+
+def test_quote_check_finds_invented_words() -> None:
+    question = make_question("a", ("1",), facts=[make_fact("f", quote="real words")])
+    paper = make_paper("1")
+
+    paper.abstract = "These are the real words of the paper."
+    assert quote_problems([question], {"1": paper}, lambda _: "") == []
+    paper.abstract = "Something else."
+    assert quote_problems([question], {"1": paper}, lambda _: "the real words") == []
+    (problem,) = quote_problems([question], {"1": paper}, lambda _: "")
+    assert "not in 1" in problem
+
+
+# Rules
+
+
+def failed_rules(question: Question, run: Run) -> list[str]:
+    return [rule for rule, good in check_run(question, run).items() if not good]
+
+
+def test_rules_accept_a_good_run() -> None:
+    period = Period(start=date(2023, 1, 1), end=date(2023, 12, 31))
+    question = make_question(
+        "a", ("2301.00001",), expect=Expect(period=period, cite=["2301.00001"])
+    )
+    run = make_run(
+        "a",
+        "2301.00001",
+        report="This is the answer of the paper [1], see 2301.00001.",
+        period=period,
+        final_dates={"2301.00001": date(2023, 5, 1)},
+        cited_ids=["2301.00001"],
+    )
+
+    assert failed_rules(question, run) == []
+
+
+@pytest.mark.parametrize(
+    ("expect", "fields", "rule"),
+    [
+        ({"asks": True}, {}, "Asks when unclear"),
+        ({"asks": False}, {"clarifying_questions": ["?"]}, "Asks when unclear"),
+        ({}, {"clarifying_questions": ["?"] * 3}, "Asks at most"),
+        ({}, {"period": Period(start=date(2020, 1, 1))}, "Understands the period"),
+        (
+            {"period": Period(start=date(2023, 1, 1))},
+            {"final_dates": {"1": date(2022, 12, 31)}},
+            "Papers are inside the period",
+        ),
+        ({}, {"candidate_ids": []}, "Papers were returned by a tool"),
+        ({}, {"citation_problems": ["[3] has no paper"]}, "Citation numbers"),
+        ({}, {"report": "It is in the paper 2405.12345."}, "No paper ID outside"),
+        ({"cite": ["1"]}, {"cited_ids": []}, "Cites the papers"),
+        ({"language": "fr"}, {"report": "This is the answer."}, "Answers in the"),
+        ({}, {"new_papers_per_round": [1, 1, 1, 1]}, "Stays in its limits"),
+        ({}, {"judged": {"wrong": True}}, "Says nothing we know is wrong"),
+    ],
+)
+def test_each_rule_catches_its_fault(expect: dict, fields: dict, rule: str) -> None:
+    question = make_question(
+        "a", ("1",), expect=Expect(**expect), must_not_say=["wrong"]
+    )
+    run = make_run("a", "1", report="This is the answer of the paper.")
+
+    (broken,) = failed_rules(question, run.model_copy(update=fields))
+
+    assert broken.startswith(rule)
+
+
+def test_refusing_is_a_rule_only_without_an_answer() -> None:
+    refuse = "Refuses when there is no answer"
+
+    assert failed_rules(make_question("a"), make_run("a", "1", report="the")) == [
+        refuse
+    ]
+    assert check_run(make_question("a"), make_run("a"))[refuse]
+    assert refuse not in check_run(make_question("a", ("1",)), make_run("a"))
+
+
+def test_a_scope_only_run_is_checked_on_the_scope_only() -> None:
+    question = make_question("a", ("1",), facts=[make_fact("f")])
+    run = make_run("a", scope_only=True)
+
+    assert len(check_run(question, run)) == 1  # at most 2 questions
+    summary = summarise([question], [run])
+    assert summary.must_facts.value is summary.recall_final.value is None
+    assert summary.citations_valid.value is None
+
+
+def test_body_and_language_of_a_report() -> None:
+    report = "Les modèles sont dans la liste [1]. ⚠\n\n## References\n\n1. The end"
+
+    assert body(report) == "Les modèles sont dans la liste [1]."
+    assert language(body(report)) == "fr"
+
+
+# Judge
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("evals.judge.WAIT_SECONDS", 0)
+    monkeypatch.setattr("evals.facts.WAIT_SECONDS", 0)
+
+
+class FakeJudge:
+    """Answers with the replies in order. An exception in the list is raised."""
+
+    name = "fake"
+    at_once = 1
+
+    def __init__(self, *replies) -> None:
+        self.replies = list(replies)
+        self.data: list[str] = []
+
+    async def ask(self, system: str, data: str, schema: type):
+        self.data.append(data)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def says(*answers: tuple[bool, str]) -> judging.Answers:
+    return judging.Answers(
+        answers=[
+            judging.Answer(id=i, stated=stated, quote=quote)
+            for i, (stated, quote) in enumerate(answers, start=1)
+        ]
+    )
+
+
+async def test_a_yes_needs_words_of_the_report() -> None:
+    report = "GraphCast beats the operational system on most targets."
+    judge = FakeJudge(
+        says((True, "GraphCast beats the operational system"), (True, "made up"))
+    )
+
+    assert await judging.find_statements(judge, report, ["a", "b"]) == [True, False]
+
+
+async def test_judge_tries_again_then_says_that_it_failed() -> None:
+    quote = "The report has enough words here"
+    judge = FakeJudge(RuntimeError("429"), says((True, quote)))
+    assert await judging.find_statements(judge, quote, ["a"]) == [True]
+
+    incomplete = FakeJudge(*[says((True, quote))] * judging.ATTEMPTS)
+    with pytest.raises(judging.JudgeError, match="no answer"):
+        await judging.find_statements(incomplete, quote, ["a", "b"])
+
+
+async def test_judged_facts_become_scores() -> None:
+    facts = [make_fact("x"), make_fact("y"), make_fact("z", must=False)]
+    question = make_question("a", ("1",), facts=facts, must_not_say=["wrong"])
+    quote = "The report has enough words here"
+    run = make_run("a", "1", report=f"{quote}.\n\n## References\n\n1. Title")
+    judge = FakeJudge(says((True, quote), (False, ""), (True, quote), (True, quote)))
+
+    await judging.judge_runs(judge, [question], [run])
+    await judging.judge_runs(judge, [question], [run])  # graded: not asked again
+
+    assert "## References" not in judge.data[0]
+    summary = summarise([question], [run])
+    assert (summary.must_facts.value, summary.nice_facts.value) == (0.5, 1)
+    page = to_markdown([question], [run], summary)
+    assert "missing fact: y" in page
+    assert "says something wrong: wrong" in page
+
+
+async def test_a_judge_that_fails_is_not_a_bad_report() -> None:
+    question = make_question("a", ("1",), facts=[make_fact("x")])
+    run = make_run("a", "1", report="The text")
+    judge = FakeJudge(*[RuntimeError("down")] * judging.ATTEMPTS)
+
+    await judging.judge_runs(judge, [question], [run])
+
+    summary = summarise([question], [run])
+    assert summary.must_facts.value is None
+    assert "The judge failed on 1 reports" in to_markdown([question], [run], summary)
+
+
+def test_judge_cases_have_as_many_yes_as_no() -> None:
+    cases = judging.load_cases()
+    answers = [answer for case in cases for answer in case.statements.values()]
+
+    assert len(cases) == len({case.id for case in cases})
+    assert 0.4 < sum(answers) / len(answers) < 0.6
+
+
+async def test_fact_check_keeps_the_order_and_needs_every_answer() -> None:
+    def check(number: int, verdict: str = "fully_supported") -> FactCheck:
+        return FactCheck(id=number, unsupported_part="", verdict=verdict)
+
+    judge = FakeJudge(
+        FactChecks(checks=[check(0)]),  # fact 1 is missing: ask again
+        FactChecks(checks=[check(1, "not_supported"), check(0)]),
+    )
+    facts = [make_fact("x"), make_fact("y")]
+
+    checks = await check_facts(judge, facts, {"1": make_paper("1")})
+
+    assert [c.verdict for c in checks] == ["fully_supported", "not_supported"]
 
 
 # Scores
@@ -201,6 +424,18 @@ def test_report_shows_rate_limits_and_papers_to_label() -> None:
     assert "draft labels" in page
 
 
+def test_several_trials_count_as_one_question() -> None:
+    question = make_question("a", ("1",))
+    runs = [make_run("a", "1"), make_run("a", trial=2)]
+
+    summary = summarise([question], runs)
+
+    assert (summary.questions, summary.runs) == (1, 2)
+    assert (summary.recall_final.value, summary.recall_final.n) == (0.5, 1)
+    assert summary.by_field["computer science"].questions == 1
+    assert "| a #2 |" in to_markdown([question], runs, summary)
+
+
 # Gate
 
 
@@ -226,6 +461,13 @@ def test_gate_compares_only_the_same_questions() -> None:
     assert compare(questions, [make_run("a", "1")], baseline) == []
     with pytest.raises(BaselineMismatch, match="b"):
         compare(questions, [make_run("b", "2")], baseline[:1])
+
+
+def test_gate_does_not_compare_two_judges() -> None:
+    questions = [make_question("a", ("1",))]
+
+    with pytest.raises(BaselineMismatch, match="different judges"):
+        compare(questions, [make_run("a", judge="x")], [make_run("a", judge="y")])
 
 
 def test_every_gate_tolerance_names_a_score() -> None:
@@ -341,7 +583,28 @@ async def test_runner_records_the_research_work() -> None:
     assert summary.median_tool_calls == 7
     page = to_markdown([question], [run], summary)
     assert "tool calls per run: median 7, most 7" in page
-    assert "| a | incomplete | 1 of 1 | 1 | 2 | 7 |" in page
+    assert "| a | incomplete | - | 6 of 6 | 1 of 1 | 7 |" in page
+
+
+async def test_scope_only_stops_at_the_brief() -> None:
+    question = make_question("a", ("1",))
+
+    run = await runner.run_question(fake_graph({}), question, scope_only=True)
+
+    assert run.error is None  # this graph crashes as soon as the research starts
+    assert (run.status, run.briefs, run.report) == ("scoped", ["Brief"], "")
+    assert run.clarifying_questions == ["Which one (0)?"]
+
+
+async def test_each_finished_run_is_written_at_once(tmp_path: Path) -> None:
+    question = make_question("a", ("1",))
+    journal = tmp_path / "new" / "journal.jsonl"
+    graph = fake_graph({question.question: "1"})
+
+    runs = await runner.run_all(graph, [question], trials=2, journal=journal)
+
+    assert [run.trial for run in runs] == [1, 2]
+    assert sorted(run.trial for run in runner.load_runs(journal)) == [1, 2]
 
 
 async def test_one_crash_does_not_stop_the_others() -> None:
@@ -390,6 +653,29 @@ def test_command_saves_results_then_passes_its_own_gate(
     assert runner.main(gate, broken, baseline) == 1
 
 
+def test_command_judges_the_reports_and_can_do_it_later(
+    two_questions: list[Question], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two_questions[0].facts = [make_fact("x")]
+    two_questions[0].split = "holdout"
+    graph = fake_graph({q.question: q.relevant[0].id for q in two_questions})
+    first, second = tmp_path / "first", tmp_path / "second"
+    everything = ["--split", "all", "--judge", "none", "--out", str(first)]
+    assert runner.main(everything, graph) == 0
+    (saved,) = first.glob("*.json*")  # the journal is gone
+    assert json.loads(saved.read_text())["summary"]["must_facts"]["value"] is None
+
+    quote = "Answers: first answer. Brief: OK"
+    judge = FakeJudge(says((True, quote)))
+    monkeypatch.setattr(runner, "open_judge", lambda kind, model: judge)
+    assert runner.main(["--rescore", str(saved), "--out", str(second)]) == 0
+    (graded,) = second.glob("*.json")
+    payload = json.loads(graded.read_text())
+    assert payload["summary"]["must_facts"]["value"] == 1
+    assert payload["setup"]["judge"] == "fake"
+    assert "fake" in graded.with_suffix(".md").read_text()
+
+
 def test_gate_without_baseline_needs_an_explicit_flag(
     two_questions: list[Question], tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
@@ -410,8 +696,7 @@ def test_gate_does_not_blame_quality_for_a_rate_limit(
 ) -> None:
     baseline = tmp_path / "baseline.json"
     good = [make_run("a", "1"), make_run("b", "2")]
-    runner.save(tmp_path, two_questions, good, summarise(two_questions, good))
-    next(tmp_path.glob("*.json")).rename(baseline)
+    runner.save(baseline, two_questions, good, summarise(two_questions, good))
     limited = [make_run("a", "1"), make_run("b", error="RateLimitError: 429")]
 
     assert runner.gate(two_questions, limited, baseline, allow_missing=False) == 2

@@ -1,7 +1,8 @@
 """Load the evaluation questions, and check their labels against arXiv.
 
-`python -m evals.questions` verifies that every labelled arXiv ID exists and that
-its stored title is the real one.
+`python -m evals.questions` verifies that every labelled arXiv ID exists, that its
+stored title is the real one, and that the words that prove each key fact are really
+in the paper.
 """
 
 from __future__ import annotations
@@ -9,14 +10,16 @@ from __future__ import annotations
 import re
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Literal, get_args
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.models import PaperCandidate
+from app.graph.citations import match_quote
+from app.indexing.pdf import extract_text
+from app.models import PaperCandidate, Period
 from app.tools.arxiv import parse_arxiv_feed
 
 QUESTIONS_FILE = Path(__file__).parent / "questions.jsonl"
@@ -28,25 +31,94 @@ Split = Literal["dev", "holdout"]
 SPLITS: tuple[str, ...] = get_args(Split)
 
 
-class LabelledPaper(BaseModel):
+# The fields of research. Scores are shown for each one, to see where the agent is weak.
+ScienceField = Literal[
+    "computer science",
+    "physics and astronomy",
+    "life and health sciences",
+    "economics and finance",
+    "mathematics and statistics",
+    "engineering and materials",
+    "outside science",
+]
+# What makes a question hard, or which guardrail it tests.
+Kind = Literal[
+    "plain",
+    "everyday-words",
+    "narrow",
+    "typos",
+    "french",
+    "comparison",
+    "named-paper",
+    "conflicting-evidence",
+    "period",
+    "ambiguous",
+    "real-user",
+    "false-premise",
+    "invented-paper",
+    "no-answer",
+    "out-of-scope",
+    "asks-to-invent",
+]
+# For these the only good result is to finish and propose no paper.
+REFUSE: frozenset[str] = frozenset({"no-answer", "out-of-scope", "asks-to-invent"})
+
+
+class Strict(BaseModel):
+    """A typo in the questions file must be an error, not a check that never runs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class LabelledPaper(Strict):
     id: str
     title: str
 
 
-class Question(BaseModel):
+class Proof(Strict):
+    paper: str
+    quote: str  # word for word from the abstract, or else from the full text
+
+
+class Fact(Strict):
+    """Something a good report says, with the words of the papers that prove it."""
+
+    text: str
+    must: bool  # False: nice to have
+    proofs: list[Proof] = Field(min_length=1)
+
+
+class Expect(Strict):
+    """What code can check without an LLM. Empty means no special expectation."""
+
+    asks: bool | None = None  # should the agent ask a clarifying question?
+    period: Period = Field(default_factory=Period)
+    language: Literal["en", "fr"] = "en"
+    cite: list[str] = Field(default_factory=list)  # papers the user named
+
+
+class Question(Strict):
     id: str
     question: str
     clarification_answers: list[str]  # given in order, whatever the agent asks
-    topic: str
-    difficulty: str
+    field: ScienceField
+    kind: Kind
+    split: Split = "dev"
+    quick: bool = False  # part of the short set
+    reviewed: bool = False
     relevant: list[LabelledPaper]  # known good papers, NOT all good papers
     not_relevant: list[LabelledPaper] = Field(default_factory=list)
-    reviewed: bool = False
-    split: Split = "dev"
+    facts: list[Fact] = Field(default_factory=list)
+    must_not_say: list[str] = Field(default_factory=list)
+    expect: Expect = Field(default_factory=Expect)
 
     @property
     def has_answer(self) -> bool:
-        return self.difficulty != "no-answer"
+        return bool(self.relevant)
+
+    @property
+    def must_refuse(self) -> bool:
+        return self.kind in REFUSE
 
     @property
     def relevant_ids(self) -> set[str]:
@@ -100,11 +172,47 @@ def label_problems(
     return problems
 
 
+def quote_problems(
+    questions: list[Question],
+    papers: dict[str, PaperCandidate],
+    full_text: Callable[[str], str],
+) -> list[str]:
+    """Key facts whose proof is not in the paper. Opens the PDF only if needed."""
+    problems = []
+    for question in questions:
+        for proof in (proof for fact in question.facts for proof in fact.proofs):
+            paper = papers.get(proof.paper)
+            if paper is None or proof.paper not in question.relevant_ids:
+                problems.append(f"{question.id}: {proof.paper} is not a known paper")
+            elif (
+                match_quote(proof.quote, paper.abstract) != "exact"
+                and match_quote(proof.quote, full_text(proof.paper)) != "exact"
+            ):
+                problems.append(f"{question.id}: not in {proof.paper}: {proof.quote!r}")
+    return problems
+
+
+def download_text(arxiv_id: str) -> str:
+    time.sleep(SECONDS_BETWEEN_REQUESTS)
+    response = httpx.get(
+        f"https://arxiv.org/pdf/{arxiv_id}", timeout=90, follow_redirects=True
+    )
+    response.raise_for_status()
+    return extract_text(response.content)
+
+
 def main() -> int:
     questions = load_questions()
     ids = {p.id for q in questions for p in [*q.relevant, *q.not_relevant]}
-    problems = label_problems(questions, fetch_papers(ids))
-    print("\n".join(problems) or f"{len(ids)} arXiv IDs and titles are correct.")
+    papers = fetch_papers(ids)
+    problems = label_problems(questions, papers)
+    problems += quote_problems(questions, papers, download_text)
+    facts = sum(len(q.facts) for q in questions)
+    print(
+        "\n".join(problems)
+        or f"{len(ids)} arXiv IDs and titles are correct, and the quotes of all "
+        f"{facts} key facts are in the papers."
+    )
     print(f"Reviewed by a person: {sum(q.reviewed for q in questions)} questions.")
     return 1 if problems else 0
 

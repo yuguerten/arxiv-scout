@@ -1,15 +1,47 @@
 # Evaluation
 
-Does the agent find good papers, and did a change make it worse? We ask it 25
-questions and compare its answers with papers we already know are good.
+Three questions: does the agent work in many fields, does it respect its rules, and
+did a change make it worse? We ask it 48 questions and grade what it does.
+
+![System design of the evaluation](system_design_evaluation.png)
 
 ## The questions
 
-`evals/questions.jsonl` has one question per line: 23 with known good papers (121
-in total) and 2 that have no good answer. Some are hard on purpose: everyday words
-instead of the paper's terms, very narrow topics, or a word with two meanings.
-For the first 24 questions, every arXiv ID and title was checked with the arXiv API.
-Run `python -m evals.questions` to check the new ones.
+`evals/questions.jsonl` has one question per line.
+
+| Field | Questions |
+|---|---|
+| Computer science | 24 |
+| Physics and astronomy | 9 |
+| Engineering and materials | 4 |
+| Mathematics and statistics | 3 |
+| Economics and finance | 3 |
+| Life and health sciences | 3 |
+| Outside science | 2 |
+
+Each question also has a `kind`, which says what makes it hard: everyday words, typos,
+French, a period, papers that disagree, a paper that does not exist, a question outside
+science, and so on. 43 questions have known good papers (181 in total).
+
+A question can hold:
+
+- `facts`: what a good report says. There are 138, and 97 are must-have. Each one has
+  the exact words of a paper that prove it.
+- `must_not_say`: statements that we know are wrong, or about the wrong topic.
+- `expect`: what code can check: should it ask a question, which period, which
+  language, which papers must be cited.
+
+Two commands check the questions file itself:
+
+```bash
+python -m evals.questions             # real IDs, real titles, quotes word for word
+python -m evals.facts --judge codex   # does each fact say only what its paper says?
+python -m evals.facts --judge api     # the same with a second model
+```
+
+Run them after each change of the facts. Every fact was accepted by both models, after
+42 were corrected in the first round and 21 in the second. This shows that the paper
+says it. It does not show that the paper is right, or that our list of facts is complete.
 
 `seg-token` is a real question from a user, in their own words: "how important is
 the <SEG> embedding projection to a mask decoder?". The old agent failed it. The
@@ -20,18 +52,50 @@ The runner answers the agent's pauses by itself. A clarifying question gets the 
 answer of `clarification_answers`, in order, then "I have no other preference". The
 brief gets "OK", which does not use up an answer.
 
+## How a report is graded
+
+**Rules, by code.** `evals/checks.py` has 12 rules, such as "papers are inside the
+period" or "refuses when there is no answer". Eleven need no LLM, so the same run
+always gets the same result. The last one, "says nothing we know is wrong", uses the
+judge.
+
+**Facts, by a judge.** `evals/judge.py` gives the report and the statements to an LLM,
+which answers yes or no for each one and copies the words that show it. A yes without
+words that are really in the report does not count. If the judge fails, the report has
+no score. It never counts as a bad report.
+
+The judge is `gpt-6-luna` through the Codex command line, with your own Codex login.
+The reports are sent to OpenAI. `--judge api` uses the fallback model of the app
+instead, and `--judge none` skips this part.
+
+We test the judge too, on 32 reports with 113 known answers (8 real reports and 24
+short ones we wrote), some of which try to trick it with instructions:
+
+```bash
+python -m evals.judge
+```
+
+| Judge | In the report, and found | Not in the report, and refused |
+|---|---|---|
+| gpt-6-luna, 3 rounds | 53 to 54 of 56 | 56 of 57 |
+| gpt-oss-120b, 1 round | 54 of 56 | 54 of 57 |
+
+So expect about 3 wrong answers in 100. We clarified the prompt once, after seeing the
+first 20 reports. The other 12 were written after that, and `gpt-6-luna` made no mistake
+on them. The known answers were written by Claude and no person has reviewed them.
+
 ## Keep the test fair
 
 Rules for every change:
 
 - The agent never sees the questions file. No code and no prompt is written for one
   question, and no paper or question of this file is named in `app/`.
-- The user writes the clarification answers before any run, and they are not changed
+- The clarification answers are written before any run, and they are not changed
   after seeing a result.
 - Each question has a `split`: `dev` or `holdout`. Changes are tuned on `dev` and
-  reported on `holdout` (`--split holdout`). Today every question is `dev`: holdout
-  questions still have to be written, and nobody may look at their results while
-  tuning.
+  reported on `holdout` (`--split holdout`). There are 38 and 10. The runner uses
+  `dev` unless you ask for something else, and nobody may look at the holdout results
+  while tuning.
 
 Two limits to keep in mind:
 
@@ -43,6 +107,8 @@ Two limits to keep in mind:
 
 | Number | Meaning |
 |---|---|
+| Must-have facts in the report | Average share of the must-have facts that the judge found. A run that crashed found none. |
+| Rules respected | Average share of the rules that apply to the question and were respected. |
 | Known papers found, final list | Average share of the known papers in the list sent to the writer: the kept papers, ranked, at most `REPORT_PAPERS` (10), plus up to 3 tied with the last one. |
 | Known papers found, all candidates | The same for every paper any tool returned. High here and low above means the researchers saw good papers and did not keep them. |
 | Precision over judged papers | Good papers / (good + wrong papers). "Not measurable" until someone fills `not_relevant`. |
@@ -51,10 +117,13 @@ Two limits to keep in mind:
 | Kept, tool calls | Per question: papers the researchers kept, and the paper tool calls they made in total. |
 | Runs completed | Runs that ended with a report. A crash, a timeout or a rate limit counts as a failure, and as 0 papers found. |
 | Valid citations | Every `[n]` points to a cited paper, and every cited paper was approved. It does not check that the paper supports the sentence: the report guardrails do. |
-| Correct refusals | On the 2 no-answer questions, the agent finished and proposed no paper. |
+| Correct refusals | On the questions without an answer, outside science, or asking to invent something, the agent finished and proposed no paper. |
 | Time, tokens | Time includes waiting for arXiv and OpenAlex. Tokens come from the model provider; we do not guess a cost. |
 
-The 95% range shows how much a number could move with other questions. With 25
+The page also shows the scores by field and by kind of question, and lists every broken
+rule and missing fact. Most groups have only 3 or 4 questions: look for big differences.
+
+The 95% range shows how much a number could move with other questions. With 48
 questions it is wide, and 2 refusals out of 2 only means "somewhere above 34%".
 
 ## Run it
@@ -62,14 +131,17 @@ questions it is wide, and 2 refusals out of 2 only means "somewhere above 34%".
 It needs `LLM_BASE_URL` and `LLM_API_KEY`, and calls real APIs.
 
 ```bash
-python -m evals.run --limit 3                 # quick check
-python -m evals.run                           # all questions
+python -m evals.run --quick                   # the short set: 8 questions
+python -m evals.run                           # the 38 dev questions
+python -m evals.run --scope-only              # stop at the brief: fast and cheap
+python -m evals.run --trials 3                # ask each question 3 times
 python -m evals.run --ids lora,hubble-tension
-python -m evals.run --split dev               # only the dev questions
 python -m evals.run --rescore evals/results/<file>.json   # new labels, no new run
 ```
 
-Results go to `evals/results/` as JSON and Markdown. Two questions run at a time
+Results go to `evals/results/` as JSON and Markdown. Each finished run is also written
+at once to a `.jsonl` file there. If the evaluation stops halfway, give that file to
+`--rescore`. Two questions run at a time
 (`--concurrency`), because all runs share the same limits: the LLM API's requests
 per minute and one arXiv request every 3 seconds. A run stops after 40 minutes. The summary
 counts runs hit by a rate limit.
@@ -102,11 +174,11 @@ python -m evals.run --gate
 
 The gate scores both runs with today's labels. It exits with 0 if the agent is about
 as good, 1 if it is worse, and 2 if it cannot compare: no baseline, changed questions,
-or a drop while runs hit a rate limit. `--allow-missing-baseline` turns "no baseline"
+another judge, or a drop while runs hit a rate limit. `--allow-missing-baseline` turns "no baseline"
 into 0, for the first releases only.
 
-The allowed drops are in `evals/gate.py`: 15 points for papers found, 10 for completed
-runs and citations. They are starting values based on a simple noise model, not on
+The allowed drops are in `evals/gate.py`: 15 points for papers and facts found, 10 for
+rules, completed runs and citations. They are starting values based on a simple noise model, not on
 measurements. The gate catches a broken release, not a small loss: a true drop of 10
 points usually passes. Run it on all questions, since a subset is noisier. Once you
 have seen how much repeated runs differ, make the limits tighter.
@@ -115,7 +187,8 @@ have seen how much repeated runs differ, make the limits tighter.
 
 The old agent approved papers with a keyword rule. `python -m evals.old_critic` applies
 an exact copy of that rule to the 119 known good papers of the first 22 questions,
-with their real abstracts.
+with their real abstracts. It was measured when the set had 25 questions, with the
+names their kinds had then.
 
 | Questions | Known papers | Rejected | Rejected, best case |
 |---|---|---|---|

@@ -4,38 +4,16 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from math import sqrt
 from statistics import fmean, median
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from app.graph.state import Citation
+from evals.checks import check_run
 from evals.questions import Question, base_id
-
-
-class Run(BaseModel):
-    """What one question produced. A crash is a run with an `error`."""
-
-    question_id: str
-    question: str
-    error: str | None = None
-    status: str | None = None  # the agent's own verdict: complete or incomplete
-    seconds: float = 0.0
-    final_papers: dict[str, str] = Field(default_factory=dict)  # arXiv ID -> title
-    candidate_ids: list[str] = Field(default_factory=list)  # all papers tools returned
-    kept_ids: list[str] = Field(default_factory=list)  # chosen by the researchers
-    research_tasks: int = 0  # assignments done by researchers
-    researcher_tool_calls: int | None = None  # None: not reported by this agent
-    new_papers_per_round: list[int] = Field(default_factory=list)
-    citation_problems: list[str] = Field(default_factory=list)
-    citation_count: int = 0
-    report: str = ""
-    clarifying_questions: list[str] = Field(default_factory=list)
-    briefs: list[str] = Field(default_factory=list)  # shown to confirm, answered OK
-    warnings: list[str] = Field(default_factory=list)
-    input_tokens: int | None = None  # None: the provider did not report it
-    output_tokens: int | None = None
+from evals.runs import Run, is_correct_refusal
 
 
 class Score(BaseModel):
@@ -47,8 +25,24 @@ class Score(BaseModel):
     n: int = 0
 
 
+class Slice(BaseModel):
+    """The main scores for one group of questions, such as one field of research."""
+
+    questions: int
+    known_papers: Score
+    must_facts: Score
+    rules: Score
+
+
 class Summary(BaseModel):
     questions: int
+    runs: int
+    must_facts: Score
+    nice_facts: Score
+    rules: Score
+    rule_results: dict[str, tuple[int, int]]  # rule -> (respected, applied)
+    by_field: dict[str, Slice]
+    by_kind: dict[str, Slice]
     recall_final: Score
     recall_candidates: Score
     precision_judged: Score
@@ -105,9 +99,37 @@ def citation_problems(
     return problems
 
 
-def is_correct_refusal(run: Run) -> bool:
-    """For a question without an answer: finish, and propose no paper."""
-    return run.error is None and not run.final_papers and run.citation_count == 0
+def facts_found(question: Question, run: Run, must: bool) -> float | None:
+    """Share of the key facts that are in the report, must-have or nice-to-have."""
+    facts = [fact.text for fact in question.facts if fact.must == must]
+    if not facts or run.scope_only:
+        return None
+    if run.error is not None:
+        return 0.0  # no report, so nothing was found
+    if any(fact not in run.judged for fact in facts):
+        return None  # not judged
+    return fmean(run.judged[fact] for fact in facts)
+
+
+def rules_respected(question: Question, run: Run) -> float | None:
+    """Share of the rules that apply to this run and were respected."""
+    results = check_run(question, run)
+    return fmean(results.values()) if results else None
+
+
+Pair = tuple[Question, Run]
+
+
+def by_question(
+    pairs: Sequence[Pair], value: Callable[[Question, Run], float | None]
+) -> list[float]:
+    """One number per question: three runs of one question are not three questions."""
+    values: dict[str, list[float]] = {}
+    for question, run in pairs:
+        number = value(question, run)
+        if number is not None:
+            values.setdefault(question.id, []).append(number)
+    return [fmean(numbers) for numbers in values.values()]
 
 
 def mean_score(values: Sequence[float]) -> Score:
@@ -137,12 +159,28 @@ def share_score(outcomes: Sequence[bool]) -> Score:
     return Score(value=p, low=max(0, centre - half), high=min(1, centre + half), n=n)
 
 
+def must(question: Question, run: Run) -> float | None:
+    return facts_found(question, run, must=True)
+
+
+def nice(question: Question, run: Run) -> float | None:
+    return facts_found(question, run, must=False)
+
+
+def full(pairs: Sequence[Pair]) -> list[Pair]:
+    """Without the runs that stopped at the brief: they looked for no paper."""
+    return [(question, run) for question, run in pairs if not run.scope_only]
+
+
 def summarise(questions: Sequence[Question], runs: Sequence[Run]) -> Summary:
     """Score the runs against the current labels. A failed run finds nothing."""
     by_id = {question.id: question for question in questions}
     pairs = [(by_id[run.question_id], run) for run in runs]
-    answerable = [(question, run) for question, run in pairs if question.has_answer]
+    answerable = [
+        (question, run) for question, run in full(pairs) if question.has_answer
+    ]
     finished = [run for run in runs if run.error is None]
+    reports = [run for run in finished if not run.scope_only]
 
     # Labels are per question, so a paper is judged against its own question only.
     good = bad = unlabelled = 0
@@ -160,21 +198,46 @@ def summarise(questions: Sequence[Question], runs: Sequence[Run]) -> Summary:
     times = [run.seconds for run in runs]
     calls = [
         run.researcher_tool_calls
-        for run in finished
+        for run in reports
         if run.researcher_tool_calls is not None
     ]
 
-    def recalls(found: str) -> list[float]:
-        values = (
-            recall(set(getattr(run, found)), question.relevant_ids)
-            for question, run in answerable
-        )
-        return [value for value in values if value is not None]
+    def recalls(found: str) -> Callable[[Question, Run], float | None]:
+        return lambda q, run: recall(set(getattr(run, found)), q.relevant_ids)
+
+    final_recall = recalls("final_papers")
+
+    def slices(name: str) -> dict[str, Slice]:
+        groups: dict[str, list[Pair]] = {}
+        for question, run in pairs:
+            groups.setdefault(getattr(question, name), []).append((question, run))
+        return {
+            group: Slice(
+                questions=len({question.id for question, _ in members}),
+                known_papers=mean_score(by_question(full(members), final_recall)),
+                must_facts=mean_score(by_question(members, must)),
+                rules=mean_score(by_question(members, rules_respected)),
+            )
+            for group, members in sorted(groups.items())
+        }
+
+    rule_results: dict[str, tuple[int, int]] = {}
+    for question, run in pairs:
+        for rule, respected in check_run(question, run).items():
+            good_so_far, applied = rule_results.get(rule, (0, 0))
+            rule_results[rule] = (good_so_far + respected, applied + 1)
 
     return Summary(
-        questions=len(runs),
-        recall_final=mean_score(recalls("final_papers")),
-        recall_candidates=mean_score(recalls("candidate_ids")),
+        questions=len({run.question_id for run in runs}),
+        runs=len(runs),
+        must_facts=mean_score(by_question(pairs, must)),
+        nice_facts=mean_score(by_question(pairs, nice)),
+        rules=mean_score(by_question(pairs, rules_respected)),
+        rule_results=rule_results,
+        by_field=slices("field"),
+        by_kind=slices("kind"),
+        recall_final=mean_score(by_question(answerable, final_recall)),
+        recall_candidates=mean_score(by_question(answerable, recalls("candidate_ids"))),
         precision_judged=Score(
             value=good / judged if judged and has_negatives else None, n=judged
         ),
@@ -182,9 +245,9 @@ def summarise(questions: Sequence[Question], runs: Sequence[Run]) -> Summary:
             value=unlabelled / returned if returned else None, n=returned
         ),
         completed=share_score([run.error is None for run in runs]),
-        citations_valid=share_score([not run.citation_problems for run in finished]),
+        citations_valid=share_score([not run.citation_problems for run in reports]),
         correct_refusals=share_score(
-            [is_correct_refusal(run) for q, run in pairs if not q.has_answer]
+            [is_correct_refusal(run) for q, run in full(pairs) if q.must_refuse]
         ),
         rate_limited_failures=sum(mentions_rate_limit(run.error or "") for run in runs),
         rate_limited_warnings=sum(
