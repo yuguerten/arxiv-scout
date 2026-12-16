@@ -226,8 +226,13 @@ class FakePaperSource:
         self.periods: list[Period | None] = []
 
     async def search(
-        self, query: str, max_results: int = 10, period: Period | None = None
+        self,
+        query: str,
+        max_results: int = 10,
+        period: Period | None = None,
+        any_word: bool = False,
     ) -> list[PaperCandidate]:
+        query = f"any:{query}" if any_word else query
         self.queries.append(query)
         self.periods.append(period)
         result = self.results.get(query, [])

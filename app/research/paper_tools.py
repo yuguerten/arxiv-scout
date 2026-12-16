@@ -12,11 +12,17 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+import httpx
+
 from app.indexing.pipeline import IndexingPipeline
 from app.models import PaperCandidate, Passage, Period
 from app.ports import Library, PaperStore
 from app.tools.arxiv import ArxivSource, without_version
-from app.tools.openalex import OpenAlexError, OpenAlexSource
+from app.tools.openalex import (
+    OpenAlexBudgetSpent,
+    OpenAlexError,
+    OpenAlexSource,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +120,9 @@ class PaperTools:
                 query, min(max_results, MAX_RESULTS), _period(start_date, end_date)
             )
         except OpenAlexError as error:
-            return {"papers": [], "error": str(error)}
+            return await self._arxiv_instead(
+                error, query, max_results, _period(start_date, end_date)
+            )
         papers = await self._with_arxiv_dates(papers)
         note = f"{skipped} results had no arXiv version and are not shown." * bool(
             skipped
@@ -122,6 +130,30 @@ class PaperTools:
         return {
             "papers": [paper_json(p) for p in papers],
             "note": note or ("" if papers else _NO_RESULTS),
+        }
+
+    async def _arxiv_instead(
+        self, error: OpenAlexError, query: str, max_results: int, period: Period
+    ) -> dict[str, Any]:
+        """The same search on arXiv, when OpenAlex refuses to answer.
+
+        OpenAlex queries are often whole sentences, and arXiv wants every word to
+        match: when that finds nothing, search again with any of the words.
+        """
+
+        limit = min(max_results, MAX_RESULTS)
+        try:
+            papers = await self._arxiv.search(query, limit, period)
+            if not papers:
+                papers = await self._arxiv.search(query, limit, period, any_word=True)
+        except (httpx.HTTPError, ValueError) as arxiv_error:
+            logger.warning("arXiv fallback failed: %r", arxiv_error)
+            return {"papers": [], "error": f"{error}. arXiv did not answer either."}
+        return {
+            "papers": [paper_json(p) for p in papers],
+            "warning": f"{error}. arXiv was searched instead.",
+            "note": "These results come from arXiv, without citation counts. "
+            "Use search_arxiv with 2 to 5 terms for the next searches.",
         }
 
     async def lookup_titles(self, titles: Sequence[str]) -> dict[str, Any]:
@@ -146,7 +178,7 @@ class PaperTools:
                 _period(start_date, end_date),
             )
         except OpenAlexError as error:
-            return {"papers": [], "error": str(error)}
+            return {"papers": [], "error": _no_citations(error)}
         papers = await self._with_arxiv_dates(papers)
         order = "most relevant to the query" if query else "most cited first"
         return {
@@ -161,7 +193,7 @@ class PaperTools:
                 arxiv_id, min(max_results, MAX_RESULTS)
             )
         except OpenAlexError as error:
-            return {"papers": [], "error": str(error)}
+            return {"papers": [], "error": _no_citations(error)}
         papers = await self._with_arxiv_dates(papers)
         return {
             "papers": [paper_json(p) for p in papers],
@@ -263,6 +295,17 @@ class PaperTools:
                 )
             )
         return merged
+
+
+def _no_citations(error: OpenAlexError) -> str:
+    """arXiv does not know who cites whom: send the agent to its keyword search."""
+
+    if not isinstance(error, OpenAlexBudgetSpent):
+        return str(error)
+    return (
+        f"{error}. Citation links are not available until then: use search_arxiv "
+        "with the paper's method name and your terms."
+    )
 
 
 _NO_RESULTS = (

@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -19,12 +19,13 @@ import httpx
 from app.config import Settings
 from app.models import PaperCandidate, Period
 from app.tools.arxiv import without_version
-from app.tools.http import RequestPacer, request_with_retries
+from app.tools.http import RequestPacer, request_with_retries, retry_after_seconds
 
 logger = logging.getLogger(__name__)
 
 _INTERVAL = 0.15  # OpenAlex allows 10 requests a second
 _MAX_ABSTRACT_CHARS = 2000
+_LONG_WAIT_SECONDS = 60.0  # a longer wait means a spent budget, not a busy second
 _FIELDS = (
     "id,display_name,publication_date,cited_by_count,ids,locations,"
     "authorships,abstract_inverted_index,referenced_works"
@@ -41,6 +42,10 @@ class OpenAlexNotFound(OpenAlexError):
     """OpenAlex answered 404."""
 
 
+class OpenAlexBudgetSpent(OpenAlexError):
+    """The usage budget is spent: no request can succeed before it resets."""
+
+
 class OpenAlexSource:
     """One instance per process: requests are paced in memory."""
 
@@ -49,6 +54,7 @@ class OpenAlexSource:
         key = settings.openalex_api_key
         self._key = key.get_secret_value() if key else None
         self._pacer = RequestPacer(_INTERVAL)
+        self._spent_until: datetime | None = None
 
     async def search(
         self, query: str, max_results: int = 10, period: Period | None = None
@@ -145,19 +151,56 @@ class OpenAlexSource:
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
         headers = {"User-Agent": "agentic-literature-researcher/0.1"}
         async with self._pacer:
+            # Checked inside the pacer: requests that were queued behind the one
+            # that found the budget spent stop here too.
+            self._check_budget()
             async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
                 response = await request_with_retries(
-                    client, "GET", self._url + path, params=params
+                    client,
+                    "GET",
+                    self._url + path,
+                    params=params,
+                    give_up=_budget_spent,
                 )
+            if _budget_spent(response):
+                self._spent_until = _reset_time(response)
+                logger.warning("OpenAlex budget spent until %s", self._spent_until)
+                self._check_budget()
         if response.status_code == 404:
             raise OpenAlexNotFound("not found")
         if response.status_code in (401, 402, 403, 429):
             raise OpenAlexError(
-                f"OpenAlex refused the request ({response.status_code}): the free "
-                "daily budget may be spent; set OPENALEX_API_KEY"
+                f"OpenAlex refused the request ({response.status_code}); "
+                "check OPENALEX_API_KEY"
             )
         response.raise_for_status()
         return response.json()
+
+    def _check_budget(self) -> None:
+        if self._spent_until and datetime.now(UTC) < self._spent_until:
+            raise OpenAlexBudgetSpent(
+                f"OpenAlex usage budget spent until {self._spent_until:%Y-%m-%d %H:%M} "
+                "UTC"
+            )
+
+
+def _budget_spent(response: httpx.Response) -> bool:
+    """A 429 for a spent budget, unlike one for too many requests a second."""
+
+    if response.status_code != 429:
+        return False
+    wait = retry_after_seconds(response)
+    return "daily_budget" in response.text or (wait or 0) > _LONG_WAIT_SECONDS
+
+
+def _reset_time(response: httpx.Response) -> datetime:
+    """When OpenAlex answers again: what it says, else the next midnight UTC."""
+
+    now = datetime.now(UTC)
+    if wait := retry_after_seconds(response):
+        return now + timedelta(seconds=wait)
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(days=1)
 
 
 def arxiv_id_of(work: dict) -> str | None:

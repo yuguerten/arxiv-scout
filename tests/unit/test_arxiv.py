@@ -50,6 +50,13 @@ def test_parse_arxiv_feed_normalizes_metadata() -> None:
     assert papers[0].authors == ["Jane Doe"]
 
 
+def test_build_arxiv_query_can_match_any_word() -> None:
+    query = build_arxiv_query("protein folding, enzymes", any_word=True)
+
+    assert " AND " not in query
+    assert "ti:protein" in query and "ti:enzyme" in query
+
+
 def test_build_arxiv_query_ignores_year_tokens() -> None:
     query = build_arxiv_query(
         "scaling laws training large language models 2024-08-13 to 2026-08-13"

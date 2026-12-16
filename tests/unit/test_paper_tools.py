@@ -4,9 +4,11 @@ import json
 from datetime import date
 from typing import Any
 
+import httpx
+
 from app.models import Passage
 from app.research.paper_tools import ABSTRACT_CHARS, PaperTools, paper_from_json
-from app.tools.openalex import OpenAlexError
+from app.tools.openalex import OpenAlexBudgetSpent, OpenAlexError
 from tests.fakes import (
     FakeLibrary,
     FakeOpenAlex,
@@ -129,11 +131,57 @@ async def test_openalex_results_stay_when_arxiv_is_down() -> None:
     assert [p["citations"] for p in result["papers"]] == [50]
 
 
+SPENT = OpenAlexBudgetSpent("OpenAlex usage budget spent")
+
+
+async def test_search_uses_arxiv_when_the_openalex_budget_is_spent() -> None:
+    arxiv = FakePaperSource({"vlm": [make_paper("2401.00001")]})
+    tools = make_tools(arxiv=arxiv, openalex=FakeOpenAlex(error=SPENT))
+
+    result = await tools.search_openalex("vlm", start_date="2024-01-01")
+
+    assert [p["arxiv_id"] for p in result["papers"]] == ["2401.00001"]
+    assert "arXiv was searched instead" in result["warning"]
+    assert "error" not in result
+    assert arxiv.queries == ["vlm"]
+    assert arxiv.periods[0].start == date(2024, 1, 1)
+
+
+async def test_arxiv_fallback_matches_any_word_when_all_words_find_nothing() -> None:
+    arxiv = FakePaperSource({"any:a long question": [make_paper("2401.00001")]})
+    tools = make_tools(arxiv=arxiv, openalex=FakeOpenAlex(error=SPENT))
+
+    result = await tools.search_openalex("a long question")
+
+    assert arxiv.queries == ["a long question", "any:a long question"]
+    assert [p["arxiv_id"] for p in result["papers"]] == ["2401.00001"]
+
+
+async def test_arxiv_fallback_that_fails_is_an_error() -> None:
+    arxiv = FakePaperSource({"vlm": httpx.ConnectError("down")})
+    tools = make_tools(arxiv=arxiv, openalex=FakeOpenAlex(error=SPENT))
+
+    result = await tools.search_openalex("vlm")
+
+    assert result["papers"] == []
+    assert "arXiv did not answer either" in result["error"]
+
+
+async def test_citation_tools_point_to_arxiv_when_the_budget_is_spent() -> None:
+    tools = make_tools(openalex=FakeOpenAlex(error=SPENT))
+
+    for result in (
+        await tools.citing_papers("2401.00001"),
+        await tools.references("2401.00001"),
+    ):
+        assert result["papers"] == []
+        assert "use search_arxiv" in result["error"]
+
+
 async def test_openalex_errors_become_error_fields() -> None:
     tools = make_tools(openalex=FakeOpenAlex(error=OpenAlexError("refused")))
 
     for result in (
-        await tools.search_openalex("vlm"),
         await tools.citing_papers("2401.00001"),
         await tools.references("2401.00001"),
     ):

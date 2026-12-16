@@ -101,7 +101,7 @@ server as a subprocess and keeps one session open while it runs
 | Tool | What it does |
 |---|---|
 | `search_arxiv` | Keyword search on arXiv titles and abstracts |
-| `search_openalex` | Relevance-ranked search with citation counts |
+| `search_openalex` | Relevance-ranked search with citation counts; searches arXiv instead when the OpenAlex budget is spent |
 | `lookup_titles` | Checks exact titles on arXiv |
 | `citing_papers` | Papers that cite a paper, optionally about a topic |
 | `references` | Papers that a paper cites |

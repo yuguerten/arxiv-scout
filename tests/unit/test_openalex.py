@@ -1,14 +1,21 @@
 """OpenAlex client against a mock transport: no network."""
 
+import asyncio
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import httpx
 import pytest
 
 from app.config import Settings
 from app.models import Period
-from app.tools.openalex import OpenAlexError, OpenAlexSource, _abstract, arxiv_id_of
+from app.tools.openalex import (
+    OpenAlexBudgetSpent,
+    OpenAlexError,
+    OpenAlexSource,
+    _abstract,
+    arxiv_id_of,
+)
 from tests.fakes import make_paper
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -207,3 +214,32 @@ async def test_rate_limit_on_a_paper_is_not_reported_as_unknown(requests) -> Non
 
     assert "OPENALEX_API_KEY" in str(error.value)
     assert "is not in OpenAlex" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        {"json": {"reason": "daily_budget"}, "headers": {"retry-after": "0"}},
+        {"headers": {"retry-after": "52000"}},
+    ],
+)
+async def test_spent_budget_stops_every_request_at_once(requests, refusal) -> None:
+    seen = requests(lambda _: httpx.Response(429, **refusal))
+    openalex = source()
+
+    results = await asyncio.gather(
+        *(openalex.search(f"q{i}") for i in range(4)), return_exceptions=True
+    )
+
+    assert all(isinstance(r, OpenAlexBudgetSpent) for r in results)
+    assert len(seen) == 1  # no retry, and the queued requests were not sent
+
+
+async def test_openalex_is_used_again_after_the_reset(requests) -> None:
+    seen = requests(lambda _: httpx.Response(200, json={"results": []}))
+    openalex = source()
+    openalex._spent_until = datetime.now(UTC) - timedelta(seconds=1)
+
+    await openalex.search("vlm")
+
+    assert len(seen) == 1

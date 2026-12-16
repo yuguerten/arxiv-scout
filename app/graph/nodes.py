@@ -619,8 +619,8 @@ class ResearchNodes:
             tool.ainvoke(args, config), "", f"{name} failed", problems
         )
         parsed = parse_result(result)
-        if parsed.get("error"):
-            problems.append(f"{name}: {parsed['error']}")
+        if problem := parsed.get("error") or parsed.get("warning"):
+            problems.append(f"{name}: {problem}")
         return parsed
 
 

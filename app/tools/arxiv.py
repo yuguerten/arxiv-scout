@@ -52,8 +52,13 @@ _MAX_TITLE_RESULTS = 100  # a short title also matches many other papers
 _MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
 
-def build_arxiv_query(query: str) -> str:
-    """Render natural or phrase-planned text as a fielded arXiv query."""
+def build_arxiv_query(query: str, any_word: bool = False) -> str:
+    """Render natural or phrase-planned text as a fielded arXiv query.
+
+    Every word must match, or with `any_word` at least one.
+    """
+
+    joiner = " OR " if any_word else " AND "
 
     if '"' not in query and not re.search(r"\b(?:AND|OR|ANDNOT)\b", query):
         concepts = re.split(r"[.,;:!?()\n]+", query)
@@ -104,14 +109,14 @@ def build_arxiv_query(query: str) -> str:
             clause = token_clause(tokens[0])
         else:
             phrase = " ".join(tokens)
-            fallback = " AND ".join(token_clause(token) for token in tokens)
+            fallback = joiner.join(token_clause(token) for token in tokens)
             clause = f'(ti:"{phrase}" OR abs:"{phrase}" OR ({fallback}))'
         if clause not in clauses:
             clauses.append(clause)
 
     if not clauses:
         raise ValueError("arXiv query must contain at least one searchable term")
-    return " AND ".join(clauses)
+    return joiner.join(clauses)
 
 
 def _submitted(period: Period) -> str:
@@ -207,9 +212,13 @@ class ArxivSource:
         self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
 
     async def search(
-        self, query: str, max_results: int = 10, period: Period | None = None
+        self,
+        query: str,
+        max_results: int = 10,
+        period: Period | None = None,
+        any_word: bool = False,
     ) -> list[PaperCandidate]:
-        search_query = build_arxiv_query(query)
+        search_query = build_arxiv_query(query, any_word)
         if period:
             search_query = f"({search_query}) AND {_submitted(period)}"
         return await self._fetch(search_query, max_results)

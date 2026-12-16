@@ -533,7 +533,9 @@ def _short_result(text: str) -> tuple[str, bool]:
         parts.append(f"{len(result['papers'] or [])} papers")
     if "passages" in result:
         parts.append(f"{len(result['passages'] or [])} passages")
-    if result.get("note"):
+    if result.get("warning"):
+        parts.append(f"warning: {_short(str(result['warning']), 110)}")
+    elif result.get("note"):
         parts.append(f"note: {_short(str(result['note']), 60)}")
     return ", ".join(parts) or "nothing", True
 
