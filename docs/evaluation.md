@@ -43,7 +43,7 @@ Two limits to keep in mind:
 
 | Number | Meaning |
 |---|---|
-| Known papers found, final list | Average share of the known papers in the list sent to the writer: the kept papers, ranked, at most `REPORT_PAPERS` (10). |
+| Known papers found, final list | Average share of the known papers in the list sent to the writer: the kept papers, ranked, at most `REPORT_PAPERS` (10), plus up to 3 tied with the last one. |
 | Known papers found, all candidates | The same for every paper any tool returned. High here and low above means the researchers saw good papers and did not keep them. |
 | Precision over judged papers | Good papers / (good + wrong papers). "Not measurable" until someone fills `not_relevant`. |
 | Final papers without a label | How much of the result nobody has judged. If it is high, do not trust precision. |

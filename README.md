@@ -62,12 +62,16 @@ the brief.
   tools of its own: `keep_paper` (ID, relevance, reason, evidence) and `finish` (a
   summary of what it found and what it could not find). Up to 3 researchers run at once.
 
-**3. Write.** Code ranks the kept papers. The score is mostly the relevance the
-researcher gave, then citations, then a bonus for anchor papers. Recent work gets the
-bonus instead only when you ask for it. Up to 10 papers go to the model, with the
-evidence and the full-text passages the researchers read. The report may cite only
-these papers, by number. If nothing is cited, you get the paper list instead of a
-report. Then the guardrails below check it. Kept papers are saved and indexed.
+**3. Write.** The kept papers are ranked by one thing: how well each answers your
+question. A model scores them from 0 to 100, five at a time, from the abstract and the
+researcher's evidence. Papers you name in your question come first, and code checks that
+the name is really in your words. If the paper you named was not kept, the run says so.
+Citation counts play no part, and neither the ranking model nor the writer sees them.
+When you ask for recent work, the newest of two equal papers wins. Up to 10 papers go to
+the writer, or up to 13 when the next ones have the same score as the 10th, with the
+evidence and the full-text passages the researchers read. The report may cite only these
+papers, by number. If nothing is cited, you get the paper list instead of a report. Then
+the guardrails below check it. Kept papers are saved and indexed.
 
 ### Guardrails in code
 

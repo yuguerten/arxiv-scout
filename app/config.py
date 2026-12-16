@@ -81,7 +81,7 @@ class Settings(BaseSettings):
     recent_days: int = 730
     enforce_recent_filter: bool = False
     max_papers: int = 5  # kept papers needed for a "complete" report
-    report_papers: int = 10  # at most this many papers go to the writer
+    report_papers: int = 10  # papers for the writer, plus up to 3 with an equal score
     max_clarifying_questions: int = 2
     max_brief_revisions: int = 1
 

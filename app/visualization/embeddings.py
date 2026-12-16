@@ -41,7 +41,7 @@ def save_embedding_plot(
     coordinates = project_embeddings(embeddings)
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    scores = np.asarray([paper.final_score for paper in papers], dtype=float)
+    scores = np.asarray([paper.relevance_score for paper in papers], dtype=float)
 
     figure, axis = plt.subplots(figsize=(16, 10), constrained_layout=True)
     points = axis.scatter(

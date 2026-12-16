@@ -54,14 +54,16 @@ from app.models import PaperCandidate, Period
 from app.ports import Deps
 from app.research.paper_tools import paper_from_json
 from app.tools.arxiv import without_version
-from app.tools.ranking import rank_papers
+from app.tools.ranking import best_papers, rank_papers
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 SCOUT_RESULTS = 10
 PASSAGES_PER_PAPER = 4  # keeps prompts and checkpoints small
-RELEVANCE_SCORES = {"direct": 0.9, "partial": 0.6, "background": 0.4}
+LABEL_SCORES = {"direct": 0.6, "partial": 0.4, "background": 0.2}
+ABSTRACT_CHARS = 1500  # per paper, when the kept papers are ranked
+RANK_GROUP = 5  # with 34 papers at once, both models thought until the token limit
 APPROVALS = (
     "ok",
     "okay",
@@ -107,6 +109,21 @@ class ResearchComplete(BaseModel):
     """Stop the research: the brief is covered."""
 
     reason: str = Field(description="why the findings are enough")
+
+
+class RankedPaper(BaseModel):
+    arxiv_id: str
+    score: int = Field(ge=0, le=100, description="how much it helps to answer")
+    named_as: str = Field(
+        default="", description="the user's exact words naming this paper, or empty"
+    )
+
+
+class Ranking(BaseModel):
+    names_in_question: list[str] = Field(
+        default_factory=list, description="every paper or model the user names"
+    )
+    papers: list[RankedPaper]
 
 
 class ResearchNodes:
@@ -240,7 +257,6 @@ class ResearchNodes:
                 "arxiv_id": paper.arxiv_id,
                 "title": paper.title,
                 "published": paper.published_at,
-                "citations": paper.citation_count,
                 "abstract": paper.abstract[:700],
             }
             for paper in state["scouted"]
@@ -296,6 +312,11 @@ class ResearchNodes:
             return {"brief_confirmed": True}
         return {
             "brief_feedback": answer,
+            # Kept with the other answers: it can name a paper, see `_ranked`.
+            "clarifications": [
+                *state["clarifications"],
+                Clarification(question="What to change in the brief?", answer=answer),
+            ],
             "brief_revisions": state["brief_revisions"] + 1,
         }
 
@@ -470,7 +491,8 @@ class ResearchNodes:
     async def write(self, state: ResearchState) -> ResearchState:
         """Rank the kept papers, write the report and check its citations."""
 
-        approved = self._ranked(state)
+        ranking_problems: list[str] = []
+        approved = await self._ranked(state, ranking_problems)
         if not approved:
             return {
                 "approved": [],
@@ -480,6 +502,7 @@ class ResearchNodes:
             }
         state = {**state, "approved": approved}
         report, checks, problems = await self._write_report(state)
+        problems = ranking_problems + problems
         used = cited_numbers(report)
         citations = [
             Citation(
@@ -508,18 +531,86 @@ class ResearchNodes:
             "warnings": _warn(state, *problems),
         }
 
-    def _ranked(self, state: ResearchState) -> list[PaperCandidate]:
-        brief = state["brief"]
+    async def _ranked(
+        self, state: ResearchState, problems: list[str]
+    ) -> list[PaperCandidate]:
+        """The kept papers that answer the question best, the named ones first."""
+
         kept = state["kept"]
         papers = [
             state["candidates"][key] for key in kept if key in state["candidates"]
         ]
+        if not papers:
+            return []
+        brief = state["brief"]
+        # What the researchers said, for a paper the model gives no score.
+        scores = {key: LABEL_SCORES[paper.relevance] for key, paper in kept.items()}
+        named: set[str] = set()
+        answers = [item.answer for item in state["clarifications"]]
+        user_words = _plain(" ".join([state["question"], *answers]))
+        shown = [
+            {
+                "arxiv_id": paper.arxiv_id,
+                "title": paper.title,
+                "published": paper.published_at,
+                "abstract": paper.abstract[:ABSTRACT_CHARS],
+                "why_kept": kept[paper.arxiv_id].reason,
+                "evidence": kept[paper.arxiv_id].evidence,
+            }
+            for paper in papers
+        ]
+        context = [
+            as_data("user_question", state["question"]),
+            as_data(
+                "clarifications", [c.model_dump() for c in state["clarifications"]]
+            ),
+            as_data("brief", brief.as_text() if brief else state["refined_question"]),
+        ]
+        # The report model: one try, then the second model.
+        llm = self._deps.report_llm or self._deps.llm
+        groups = [shown[i : i + RANK_GROUP] for i in range(0, len(shown), RANK_GROUP)]
+        rankings = await asyncio.gather(
+            *(
+                _attempt(
+                    ask_structured(
+                        llm,
+                        Ranking,
+                        _chat(prompts.RANK, *context, as_data("papers", group)),
+                    ),
+                    None,
+                    f"{len(group)} papers ranked by the researchers' labels only",
+                    problems,
+                )
+                for group in groups
+            )
+        )
+        names: dict[str, str] = {}  # as compared -> as the user wrote it
+        found: set[str] = set()
+        for ranking in filter(None, rankings):
+            # Code checks the names, so that no paper gets in for being known.
+            for name in ranking.names_in_question:
+                if _plain(name) and _plain(name) in user_words:
+                    names.setdefault(_plain(name), name)
+            for item in ranking.papers:
+                key = without_version(item.arxiv_id.strip())
+                if key not in scores:
+                    continue
+                scores[key] = item.score / 100
+                name = _plain(item.named_as)
+                if name and name in user_words:
+                    named.add(key)
+                    found.add(name)
+        if all(rankings):
+            problems += [
+                f"You named '{name}', but its own paper was not kept"
+                for plain, name in names.items()
+                if not any(plain in other or other in plain for other in found)
+            ]
         ranked = rank_papers(
             papers,
-            {key: RELEVANCE_SCORES[paper.relevance] for key, paper in kept.items()},
-            date.today(),
+            scores,
+            named=named,
             prefer_recent=brief.prefer_recent if brief else False,
-            well_known=[a.arxiv_id for a in brief.anchor_papers] if brief else (),
         )
         return [
             paper.model_copy(
@@ -528,7 +619,7 @@ class ResearchNodes:
                     "critic_reasons": [kept[paper.arxiv_id].reason],
                 }
             )
-            for paper in ranked[: self._settings.report_papers]
+            for paper in best_papers(ranked, self._settings.report_papers)
         ]
 
     async def _write_report(self, state: ResearchState) -> tuple[str, str, list[str]]:
@@ -547,7 +638,6 @@ class ResearchNodes:
                 "title": paper.title,
                 "authors": paper.authors[:5],
                 "published": paper.published_at,
-                "citation_count": paper.citation_count,
                 "relevance": kept[paper.arxiv_id].relevance,
                 "why_kept": kept[paper.arxiv_id].reason,
                 "evidence": kept[paper.arxiv_id].evidence,
@@ -715,6 +805,10 @@ def _period_args(period: Period) -> dict[str, str]:
     if period.end:
         args["end_date"] = period.end.isoformat()
     return args
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.lower()))
 
 
 def _chat(system: str, *parts: str) -> list[BaseMessage]:

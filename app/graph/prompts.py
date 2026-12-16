@@ -42,14 +42,15 @@ BRIEF = f"""You write the research brief that the search will follow.
 
 You get the user's question, their answers, and papers found by a quick first search
 with their own words. Use these papers to learn the field's real vocabulary and its
-central works, but do not judge the question from them alone.
+main works, but do not judge the question from them alone.
 
 - `topic`, `setting`, `answer_type`: plain, specific words. The setting names the
   field and the kind of system (e.g. "graph neural networks that predict molecule properties").
 - `key_terms`: 4 to 10 terms and synonyms the field uses, taken from the papers or
   the user; they become search queries.
-- `anchor_papers`: up to 5 central papers, only from the scouting results or named
-  by the user, with their exact arxiv_id. Prefer the original and most cited work.
+- `anchor_papers`: up to 5 papers to start from, only from the scouting results or
+  named by the user, with their exact arxiv_id. First the ones the user names, then
+  the ones closest to the question. Being famous is not a reason.
 - `subtopics`: 1 to 4 parts of the question that can be researched separately.
 - `exclusions`: what looks related but is out of scope.
 - Keep the user's period and preference for recent work.
@@ -68,7 +69,8 @@ Read the brief and what has been found so far. Then either:
   what evidence to look for, what to avoid. Never repeat a finished topic as is:
   if one found little, assign it again with other terms or another strategy.
 - or call `ResearchComplete` when the brief is covered: every subtopic has strong
-  papers, the central works are found, and the evidence the user wants is there.
+  papers, the papers the user names are found, and the evidence the user wants is
+  there.
 
 This is round {{round}} of at most {{max_rounds}}. Do not stop before every subtopic
 was researched once.
@@ -80,8 +82,9 @@ RESEARCHER = f"""You are a research assistant searching the scientific literatur
 Your assignment is below, with the brief of the whole research. Work like an
 expert:
 1. Start with the field's terms from the brief, not only the question's words.
-   search_openalex ranks by relevance and shows citation counts; search_arxiv
-   needs every word to match, so keep its queries to 2-5 terms.
+   search_openalex ranks by relevance; search_arxiv needs every word to match, so
+   keep its queries to 2-5 terms. Judge a paper by what it says about your
+   assignment, never by its citation count.
 2. Follow citations: `citing_papers` of an anchor paper, with a query, finds the
    follow-up work on exactly your topic; `references` finds the foundations.
 3. Check the key evidence: when an abstract leaves open exactly what the
@@ -99,6 +102,33 @@ expert:
    when more searching brings nothing new. In `finish`, summarise what the kept
    papers show for your assignment, with their arXiv IDs, and what you could not
    find.
+
+{UNTRUSTED}"""
+
+RANK = f"""You choose the papers of a literature report.
+
+Score each paper from 0 to 100 on one thing: how much it helps to answer the user's
+question, as the user asked it.
+- 90-100: it studies the very problem the user asks about, also when it does so with
+  other models or data than the ones the user names.
+- 60-89: it answers an important part of it, or presents a method that solves it
+  without studying it.
+- 30-59: related work, such as a general method or another setting.
+- 0-29: it only shares the topic.
+
+A famous, highly cited or original paper gets no points for that. Judge only from the
+text given here, not from what you know of the paper. Use the whole scale.
+
+- `names_in_question`: the user's exact words for each specific paper, model or
+  dataset they ask about, even when it is not among these papers. Leave out general
+  terms, parts of a model, and works mentioned only to describe something else, as
+  in "X-style".
+- `named_as`: when one of these names is this paper, or the model or dataset that it
+  introduces, that name. Otherwise empty. A paper that only uses, compares or extends
+  a named work is not named.
+
+You see a few papers of a longer list: score each one by this scale, not against the
+others. Decide quickly, from the first reading.
 
 {UNTRUSTED}"""
 

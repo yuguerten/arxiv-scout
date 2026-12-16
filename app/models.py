@@ -47,11 +47,7 @@ class PaperCandidate(BaseModel):
     citation_source: str | None = None
     citation_retrieved_at: datetime | None = None
 
-    relevance_score: float = 0.0
-    citation_score: float = 0.0
-    recency_score: float = 0.0
-    metadata_score: float = 0.0
-    final_score: float = 0.0
+    relevance_score: float = 0.0  # how well it answers the question, 0 to 1
 
     critic_status: Literal["pending", "approved", "rejected"] = "pending"
     critic_reasons: list[str] = Field(default_factory=list)

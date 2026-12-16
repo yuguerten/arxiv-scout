@@ -112,6 +112,25 @@ def confirm_all(messages: list[Any]) -> dict[str, Any]:
     }
 
 
+def rank_all(
+    named: dict[str, str] | None = None, names: tuple[str, ...] = (), **scores: int
+) -> Any:
+    """The ranking model. Papers get 80, 70, ... in the order they were sent."""
+
+    def rank(messages: list[Any]) -> dict[str, Any]:
+        papers = [
+            {
+                "arxiv_id": paper["arxiv_id"],
+                "score": scores.get(paper["title"], 80 - 10 * index),
+                "named_as": (named or {}).get(paper["arxiv_id"], ""),
+            }
+            for index, paper in enumerate(sent_data(messages, "papers"))
+        ]
+        return {"papers": papers, "names_in_question": list(names)}
+
+    return rank
+
+
 def sent_data(messages: list[Any], tag: str) -> Any:
     return json.loads(
         re.search(rf"<{tag}>(.*?)</{tag}>", messages[1].text)[1]  # type: ignore[index]
@@ -126,6 +145,7 @@ def script(**replies: Any) -> FakeChatModel:
         "researcher": by_topic(researchers()),
         "write": ["A works [1]. B helps in part [2]."],
         "check": confirm_all,
+        "rank": rank_all(),
     }
     keys = {
         "clarify": prompts.CLARIFY,
@@ -134,6 +154,7 @@ def script(**replies: Any) -> FakeChatModel:
         "researcher": prompts.RESEARCHER,
         "write": prompts.WRITE,
         "check": prompts.CHECK_CLAIMS,
+        "rank": prompts.RANK,
     }
     return FakeChatModel(
         script={keys[name]: value for name, value in (default | replies).items()}
@@ -440,3 +461,39 @@ async def test_failing_judge_keeps_the_report_and_says_so() -> None:
     assert "A works [1]. B helps in part [2]." in result["report"]
     assert "Claims: 0 of 2" in result["report"]
     assert "2 could not be checked completely" in result["report"]
+
+
+async def test_named_paper_is_in_the_report_and_fame_is_never_sent() -> None:
+    tools = FakePaperTools(
+        {
+            "search_openalex": {
+                REFINED: [make_paper(A, citation_count=123_456)],
+                "q1": [make_paper(A, citation_count=123_456)],
+                "q2": [make_paper(B, citation_count=1)],
+            }
+        }
+    )
+    llm = script(
+        # A is marked as named with words the user never wrote: code refuses it.
+        rank=rank_all(
+            named={B: "VLM", A: "Famous Net"}, names=("vlm", "distill", "GPT-9")
+        ),
+        write=["B works [1]."],
+    )
+
+    result, _ = await run(llm, config=settings(report_papers=1), tools=tools.tools())
+
+    assert [paper.arxiv_id for paper in result["approved"]] == [B]
+    assert "You named 'distill', but its own paper was not kept" in result["warnings"]
+    assert not any("GPT-9" in warning for warning in result["warnings"])
+    for prompt in (prompts.BRIEF, prompts.RANK, prompts.WRITE):
+        assert "123456" not in "".join(llm.prompts_for(prompt))
+
+
+async def test_failed_ranking_falls_back_to_the_researchers_labels() -> None:
+    llm = script(rank=["not json", "still not json"])
+
+    result, _ = await run(llm)
+
+    assert [paper.arxiv_id for paper in result["approved"]] == [A, B]  # direct, partial
+    assert any("labels only" in warning for warning in result["warnings"])

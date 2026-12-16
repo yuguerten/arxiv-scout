@@ -1,6 +1,6 @@
 from datetime import date
 
-from app.tools.ranking import rank_papers, recent_papers
+from app.tools.ranking import best_papers, rank_papers, recent_papers
 from tests.fakes import make_paper
 
 TODAY = date(2026, 1, 1)
@@ -17,53 +17,59 @@ def test_recent_filter_excludes_old_papers() -> None:
     assert [paper.arxiv_id for paper in result] == ["new"]
 
 
-def test_relevance_matters_more_than_citations() -> None:
+def order(papers: list, scores: dict, **options) -> list[str]:
+    return [paper.arxiv_id for paper in rank_papers(papers, scores, **options)]
+
+
+def test_citations_never_change_the_order() -> None:
     papers = [
-        make_paper("popular", citation_count=5000),
-        make_paper("relevant", citation_count=1),
+        make_paper("answers", citation_count=0),
+        make_paper("famous", citation_count=200_000),
+        make_paper("unknown", citation_count=None),
     ]
 
-    result = rank_papers(papers, {"popular": 0.4, "relevant": 0.9}, as_of=TODAY)
+    assert order(papers, {"answers": 0.61, "famous": 0.6, "unknown": 0.62}) == [
+        "unknown",
+        "answers",
+        "famous",
+    ]
+    # Even a tie is not decided by citations: the order they came in stays.
+    assert order(papers, dict.fromkeys(("answers", "famous", "unknown"), 0.5)) == [
+        "answers",
+        "famous",
+        "unknown",
+    ]
 
-    assert [paper.arxiv_id for paper in result] == ["relevant", "popular"]
-    assert result[0].relevance_score == 0.9
-    assert all(0.0 <= paper.final_score <= 1.0 for paper in result)
+
+def test_papers_the_user_named_come_first() -> None:
+    papers = [make_paper("best"), make_paper("named")]
+
+    assert order(papers, {"best": 0.9, "named": 0.3}, named={"named"}) == [
+        "named",
+        "best",
+    ]
 
 
-def test_citations_decide_between_equally_relevant_papers() -> None:
-    papers = [make_paper("a", citation_count=1), make_paper("b", citation_count=50)]
+def test_newest_wins_a_tie_only_when_recent_work_is_asked() -> None:
+    papers = [
+        make_paper("old", published_at=date(2021, 6, 1)),
+        make_paper("new", published_at=date(2025, 12, 1)),
+    ]
+    scores = {"old": 0.9, "new": 0.9}
 
-    result = rank_papers(papers, {"a": 0.8, "b": 0.8}, as_of=TODAY)
-
-    assert [paper.arxiv_id for paper in result] == ["b", "a"]
+    assert order(papers, scores) == ["old", "new"]
+    assert order(papers, scores, prefer_recent=True) == ["new", "old"]
 
 
 def test_ranking_nothing_returns_nothing() -> None:
-    assert rank_papers([], {}, as_of=TODAY) == []
+    assert rank_papers([], {}) == []
 
 
-def test_old_famous_paper_beats_a_new_one_unless_recent_work_is_asked() -> None:
-    papers = [
-        make_paper("new", published_at=date(2025, 12, 1), citation_count=3),
-        make_paper("famous", published_at=date(2021, 6, 1), citation_count=9000),
-    ]
-    scores = {"new": 0.9, "famous": 0.9}
+def test_papers_tied_with_the_last_one_are_not_cut() -> None:
+    scores = {"a": 0.9, "b": 0.7, "c": 0.7, "d": 0.7, "e": 0.6}
+    ranked = rank_papers([make_paper(key) for key in scores], scores)
 
-    usual = rank_papers(papers, scores, as_of=TODAY)
-    recent = rank_papers(papers, scores, as_of=TODAY, prefer_recent=True)
-
-    assert usual[0].arxiv_id == "famous"
-    assert recent[0].arxiv_id == "new"
-
-
-def test_well_known_paper_wins_a_tie_when_citation_counts_are_missing() -> None:
-    papers = [
-        make_paper("new", published_at=date(2025, 12, 1), citation_count=None),
-        make_paper("famous", published_at=date(2021, 6, 1), citation_count=None),
-    ]
-
-    result = rank_papers(
-        papers, {"new": 0.9, "famous": 0.9}, as_of=TODAY, well_known=["famous"]
-    )
-
-    assert result[0].arxiv_id == "famous"
+    assert [p.arxiv_id for p in best_papers(ranked, 2)] == ["a", "b", "c", "d"]
+    assert [p.arxiv_id for p in best_papers(ranked, 2, extra=1)] == ["a", "b", "c"]
+    assert [p.arxiv_id for p in best_papers(ranked, 1)] == ["a"]
+    assert len(best_papers(ranked, 10)) == 5
