@@ -71,7 +71,7 @@ async def test_wrong_dimension_is_a_clear_error(endpoint) -> None:
 
 
 def test_missing_key_is_a_clear_error(monkeypatch) -> None:
-    for name in ("LLM_API_KEY", "ALBERT_API_KEY", "EMBEDDING_API_KEY"):
+    for name in ("LLM_API_KEY", "EMBEDDING_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     with pytest.raises(ValueError, match="EMBEDDING_API_KEY"):
         build_embeddings(Settings(_env_file=None))

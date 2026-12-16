@@ -18,7 +18,7 @@ from app.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
 
-MAX_RETRIES = 4  # with backoff: Albert limits requests per minute
+MAX_RETRIES = 4  # with backoff: APIs limit requests per minute
 
 
 class NoAnswerError(Exception):
@@ -72,10 +72,10 @@ def build_chat_models(
     `retries` is how often the main model is asked again before the fallback.
     """
 
-    if settings.llm_api_key is None:
-        # Without this check the OpenAI client would silently pick up
-        # OPENAI_API_KEY and send it to another provider.
-        raise ValueError("set LLM_API_KEY or ALBERT_API_KEY")
+    if settings.llm_api_key is None or not settings.llm_base_url:
+        # Without this check the OpenAI client would silently use OPENAI_API_KEY or
+        # its own address, and send a key to the wrong provider.
+        raise ValueError("set LLM_BASE_URL and LLM_API_KEY")
 
     def chat_model(name: str, max_retries: int) -> ChatOpenAI:
         return ChatOpenAI(
@@ -115,8 +115,8 @@ async def ask_structured(
 ) -> T:
     """Ask for JSON matching `schema`, and retry once with the validation error.
 
-    This replaces `with_structured_output`, which can force a function call: for
-    DeepSeek, Albert only documents `tool_choice="auto"`. Here the schema goes in
+    This replaces `with_structured_output`, which can force a function call:
+    not every server allows that for every model. Here the schema goes in
     `response_format` and in the prompt, so a server that ignores the first still
     gets the second. Each call goes through the fallback model. Give `schema` at
     least one required field, otherwise any JSON object would be accepted.

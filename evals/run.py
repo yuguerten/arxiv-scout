@@ -39,8 +39,8 @@ from evals.report import to_markdown
 
 HERE = Path(__file__).parent
 BASELINE_FILE = HERE / "baseline.json"
-# The limits are shared by all runs: DeepSeek 50 requests and 246k tokens a minute,
-# arXiv one request every 3 seconds. More runs at once would only wait or fail.
+# The limits are shared by all runs: the LLM API counts requests and tokens per
+# minute, arXiv takes one request every 3 seconds. More runs at once would only wait or fail.
 CONCURRENCY = 2
 # A run asks questions, shows its brief, then up to 3 rounds of 3 researchers that
 # may each work for 7 minutes. 40 minutes leaves room for slow APIs.
@@ -50,8 +50,6 @@ NO_MORE_ANSWERS = "I have no other preference. Please go ahead."
 BRIEF_APPROVAL = "OK"
 # Throwaway storage, for the app and for its MCP server alike.
 EVAL_STORAGE = {
-    "checkpoint_backend": "memory",
-    "paper_store_backend": "local",
     "library_backend": "memory",
     "indexer_backend": "off",
 }
@@ -159,7 +157,7 @@ async def run_all(
 async def run_real_graph(questions: Sequence[Question], concurrency: int) -> list[Run]:
     """Run the app's own graph on throwaway local storage.
 
-    An evaluation must not write to production, and must not find papers that an
+    An evaluation must not write to your library, and must not find papers that an
     earlier evaluation left in the library.
     """
     from app.factory import open_app_graph

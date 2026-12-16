@@ -1,7 +1,7 @@
 """Interfaces between the agent and the outside world.
 
-The graph only knows these. Each one has a local version, used in tests and on a
-laptop, and a cloud version, chosen in `app/factory.py` from the settings.
+The graph only knows these. `app/factory.py` chooses the parts behind them from the
+settings, and tests pass fakes.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ class CitationSource(Protocol):
 
 
 class PaperStore(Protocol):
-    """Original files: S3, or a local folder."""
+    """Original files, in a local folder."""
 
     async def save_paper(self, paper: PaperCandidate) -> None: ...
     async def get_paper(self, arxiv_id: str) -> PaperCandidate | None: ...

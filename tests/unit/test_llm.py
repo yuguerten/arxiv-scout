@@ -71,10 +71,12 @@ async def test_fallback_answers_when_the_main_model_fails() -> None:
     assert len(main.calls) == len(backup.calls) == 2
 
 
-def test_missing_key_is_a_clear_error() -> None:
-    settings = Settings(_env_file=None).model_copy(update={"llm_api_key": None})
+@pytest.mark.parametrize("missing", ["llm_api_key", "llm_base_url"])
+def test_missing_key_or_address_is_a_clear_error(missing) -> None:
+    values = {"llm_api_key": "test", "llm_base_url": "http://localhost/v1"}
+    settings = Settings(_env_file=None, **{**values, missing: None})
 
-    with pytest.raises(ValueError, match="LLM_API_KEY"):
+    with pytest.raises(ValueError, match=missing.upper()):
         build_chat_model(settings)
 
 

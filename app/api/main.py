@@ -33,7 +33,7 @@ from app.api.runs import (
 from app.config import Settings, get_settings
 from app.observability import Tracing, configure_logging
 
-HEARTBEAT_SECONDS = 15.0  # an AWS load balancer cuts a silent connection after 60 s
+HEARTBEAT_SECONDS = 15.0  # proxies cut a connection that stays silent
 MAX_BODY_BYTES = 32 * 1024
 PAGE = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
 
@@ -90,7 +90,7 @@ def create_app(
         title="Literature research agent",
         lifespan=lifespan,
         max_body_size=MAX_BODY_BYTES,
-        # The docs page loads scripts from a CDN: keep it off the public demo.
+        # The docs page loads scripts from a CDN: keep it off a public server.
         openapi_url="/openapi.json" if settings.app_env == "local" else None,
         # FastAPI's own spans would become the hidden parents of the Langfuse traces.
         telemetry={"tracing": False, "metrics": False, "logs": False},

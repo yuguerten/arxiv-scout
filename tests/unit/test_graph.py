@@ -173,7 +173,7 @@ async def run(
     graph = build_graph(
         make_deps(llm, **({"tools": paper_tools().tools()} | overrides)),
         config,
-        open_checkpointer(config),  # the strict serializer of production
+        open_checkpointer(),  # the strict serializer of the app
     )
     thread = {"configurable": {"thread_id": "t1"}}
     pauses = []

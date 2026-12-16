@@ -49,7 +49,7 @@ MIN_QUOTE_WORDS = 4  # shorter ones are names and terms, not quotes
 MAX_PAPER_CHARS = 80_000
 CHUNK_CHARS = 1_500
 CHECK_ATTEMPTS = 2
-RATE_LIMIT_WAIT_SECONDS = 60.0  # Albert counts requests and tokens per minute
+RATE_LIMIT_WAIT_SECONDS = 60.0  # APIs often count requests per minute
 
 
 @dataclass(frozen=True)

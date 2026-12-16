@@ -108,7 +108,7 @@ def make_graph(research_gate: asyncio.Event | None = None, fail_in: str | None =
     names = [START, *(node.__name__ for node in nodes), END]
     for left, right in pairwise(names):
         builder.add_edge(left, right)
-    return builder.compile(checkpointer=open_checkpointer(make_settings()))
+    return builder.compile(checkpointer=open_checkpointer())
 
 
 @asynccontextmanager
@@ -266,7 +266,7 @@ async def test_failure_is_reported_without_internals(capsys):
 
 
 async def test_token_is_required_when_set():
-    async with open_client(app_env="aws", api_auth_token="right") as client:
+    async with open_client(app_env="production", api_auth_token="right") as client:
         url = f"/research/{uuid4()}"
         assert (await client.get(url)).status_code == 401
         wrong = {"Authorization": "Bearer wröng".encode()}
@@ -282,9 +282,11 @@ async def test_token_is_required_when_set():
 
 
 @pytest.mark.parametrize("token", [None, "", "  "])
-def test_aws_refuses_to_start_without_token(token):
+def test_production_refuses_to_start_without_token(token):
     with pytest.raises(RuntimeError, match="API_AUTH_TOKEN"):
-        create_app(make_settings(app_env="aws", api_auth_token=token), make_graph())
+        create_app(
+            make_settings(app_env="production", api_auth_token=token), make_graph()
+        )
 
 
 async def test_run_cap_heartbeat_and_running_thread(monkeypatch):

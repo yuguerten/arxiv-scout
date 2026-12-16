@@ -1,12 +1,10 @@
 from datetime import date
 
-import boto3
 import pytest
-from moto import mock_aws
 
 from app.models import PaperCandidate
 from app.storage.ids import normalize_arxiv_id
-from app.storage.papers import LocalPaperStore, S3PaperStore
+from app.storage.papers import LocalPaperStore
 
 
 def paper(arxiv_id: str) -> PaperCandidate:
@@ -18,19 +16,9 @@ def paper(arxiv_id: str) -> PaperCandidate:
     )
 
 
-@pytest.fixture(params=["local", "s3"])
-def store(request, tmp_path, monkeypatch):
-    if request.param == "local":
-        yield LocalPaperStore(tmp_path)
-        return
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
-    with mock_aws():
-        boto3.client("s3", region_name="eu-west-3").create_bucket(
-            Bucket="papers",
-            CreateBucketConfiguration={"LocationConstraint": "eu-west-3"},
-        )
-        yield S3PaperStore("papers", "eu-west-3")
+@pytest.fixture
+def store(tmp_path):
+    return LocalPaperStore(tmp_path)
 
 
 async def test_paper_is_found_with_or_without_version(store) -> None:

@@ -8,10 +8,12 @@ research brief. You approve the brief or correct it. Then research agents search
 and OpenAlex, follow citations, read full texts and keep the papers that answer the
 brief. A last step writes the report, and guardrails compare it with the papers it cites.
 
-Built with LangGraph, LangChain, MCP, FastAPI, Weaviate and Langfuse. The AWS deployment
-is written in Terraform and has not been run yet.
+Built with LangGraph, LangChain, MCP, FastAPI, Weaviate and Langfuse. It runs on your
+machine, with a web page or in the terminal.
 
 ## How it works
+
+![System design of the research agent](docs/system_design_research_agents.png)
 
 ### Workflow or agent
 
@@ -172,12 +174,14 @@ For a client with a JSON configuration, such as Claude Desktop:
 
 ## Run it on your machine
 
-You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/) and a key for an LLM API that
-follows the OpenAI format. The default is DeepSeek through the Albert API.
+You need Python 3.11 to 3.13, [uv](https://docs.astral.sh/uv/) and an OpenAI API key,
+or the key of any OpenAI-compatible API. It must also serve an embedding model, or you can
+set a second API for embeddings.
+The default models are DeepSeek, with gpt-oss as the backup, and bge-m3 for embeddings.
 
 ```bash
 uv sync
-cp .env.example .env        # then set LLM_API_KEY
+cp .env.example .env        # then set LLM_BASE_URL, LLM_API_KEY and the models
 uv run uvicorn --factory app.api.main:create_app
 ```
 
@@ -215,26 +219,22 @@ restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:
 docker compose up -d
 ```
 
-## Local and AWS versions
+## Where the data goes
 
-The same code runs in both places. `.env` chooses each part, and `app/factory.py`
-connects them.
+| What | Where |
+|---|---|
+| State of each run | Memory, lost when the app stops |
+| PDFs and paper details | `.data/papers/` |
+| Reports and logs | `.data/reports/` and `.data/logs/` |
+| Library and full texts | Weaviate (Docker or Weaviate Cloud), or memory |
+| Traces | Langfuse, when its keys are set |
 
-| Need | On your machine | On AWS |
-|---|---|---|
-| State of each run | memory | DynamoDB |
-| PDFs and paper details | `.data/` | S3 |
-| Library and full texts | Weaviate in Docker, or memory | Weaviate Cloud |
-| Indexing of kept papers | background task | separate ECS task |
-| Paper tools | MCP server, a subprocess of the app | the same, inside the API container |
+`.env` holds your keys and `.data/` the papers. Git ignores both. `.env` chooses the
+library, the indexing of kept papers and the tracing, and `app/factory.py` connects
+the parts.
 
-![System design](docs/system_design_3_aws_target.png)
-
-The figure was drawn before the research agents. Since then, OpenAlex has replaced
-Semantic Scholar for citations, and the model also drives the supervisor and the
-researchers.
-
-See [docs/deploy.md](docs/deploy.md) for the deployment steps and the cost.
+To reach the web API from other machines, set `APP_ENV=production` and a secret
+`API_AUTH_TOKEN`. Without the token the API refuses to start.
 
 ## Tests and evaluation
 
@@ -259,5 +259,5 @@ questions, each in a `dev` or `holdout` split (`--split`). The agent never sees 
 | `app/storage/`, `app/indexing/` | Saved papers, Weaviate library, PDF indexing |
 | `app/api/`, `app/cli.py` | Web API and page, terminal client |
 | `evals/` | Evaluation questions, scores and gate |
-| `infra/` | Terraform |
+| `docs/` | Evaluation guide and system design figure |
 | `tests/` | Unit tests, and integration tests for Weaviate |

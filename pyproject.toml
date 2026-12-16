@@ -1,7 +1,7 @@
 [project]
 name = "agentic-literature-researcher"
 version = "0.1.0"
-description = "Agentic academic literature researcher built with LangGraph, Weaviate and AWS."
+description = "Agentic academic literature researcher built with LangGraph, MCP, Weaviate and Langfuse."
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "httpx>=0.27.0",
@@ -13,12 +13,10 @@ dependencies = [
     "langchain-openai>=1.8.9,<2",
     "weaviate-client>=4.25,<5",
     "langchain-text-splitters>=1.2,<2",
-    "langgraph-checkpoint-aws>=1.3.2,<2",
     "langfuse>=5.3,<6",
     "fastapi>=0.168",
     "uvicorn[standard]>=0.30",
     "pypdf>=7.3",
-    "boto3>=1.43",
     "numpy>=1.26",
     "mcp>=1.30,<2",
     "langchain-mcp-adapters>=0.3.2,<0.4",
@@ -30,7 +28,6 @@ cli = [
     "rich>=15.0.0",
 ]
 dev = [
-    "moto[dynamodb,s3]>=5.2",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "ruff>=0.9.0",

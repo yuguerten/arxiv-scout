@@ -59,7 +59,7 @@ questions it is wide, and 2 refusals out of 2 only means "somewhere above 34%".
 
 ## Run it
 
-It needs `ALBERT_API_KEY` and calls real APIs.
+It needs `LLM_BASE_URL` and `LLM_API_KEY`, and calls real APIs.
 
 ```bash
 python -m evals.run --limit 3                 # quick check
@@ -70,14 +70,13 @@ python -m evals.run --rescore evals/results/<file>.json   # new labels, no new r
 ```
 
 Results go to `evals/results/` as JSON and Markdown. Two questions run at a time
-(`--concurrency`), because all runs share the same limits: 50 model requests a minute
-and one arXiv request every 3 seconds. A run stops after 40 minutes. The summary
+(`--concurrency`), because all runs share the same limits: the LLM API's requests
+per minute and one arXiv request every 3 seconds. A run stops after 40 minutes. The summary
 counts runs hit by a rate limit.
 
 Runs use temporary local storage and an in-memory library. The MCP server gets the
 same settings through environment variables, which win over `.env`. Runs never touch
-production, so they do not test Weaviate, S3 or DynamoDB. All questions of one
-evaluation share one MCP server, so a paper read for one question can show up in
+your own library, so they do not test Weaviate. All questions of one evaluation share one MCP server, so a paper read for one question can show up in
 `search_library` for another.
 
 ## Review the labels

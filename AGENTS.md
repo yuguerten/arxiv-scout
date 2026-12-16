@@ -8,13 +8,12 @@ The agent is a LangGraph graph in three phases: scope (a workflow with the user)
 - `app/research/` — paper tools as plain async functions (`paper_tools.py`) and the MCP client that starts the server.
 - `app/mcp_server.py` — MCP server `papers` (FastMCP, stdio) that serves the paper tools.
 - `app/tools/` — clients for outside APIs (arXiv, OpenAlex) and ranking.
-- `app/storage/`, `app/indexing/` — paper store (local or S3), Weaviate library, PDF indexing.
+- `app/storage/`, `app/indexing/` — local paper store, Weaviate library, PDF indexing.
 - `app/api/`, `app/cli.py` — web API and page, terminal client.
 - `app/config.py`, `app/factory.py`, `app/ports.py` — settings, wiring, and the interfaces between them.
 - `evals/` — evaluation questions, scores, report and gate.
-- `infra/` — Terraform for AWS.
 - `tests/` — `unit/` (no network) and `integration/`; shared fakes in `tests/fakes.py`.
-- `docs/` — evaluation, deployment and system design figures.
+- `docs/` — evaluation and system design figure.
 - `.env.example` — documented configuration names without secrets.
 
 Prefer small modules with explicit interfaces between the graph, the paper tools, storage and the API. Never name an evaluation question or paper in `app/`.

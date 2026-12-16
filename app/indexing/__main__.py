@@ -1,4 +1,4 @@
-"""Command run by the ECS task: `python -m app.indexing --ids 2401.00001`."""
+"""Index papers by hand: `python -m app.indexing --ids 2401.00001`."""
 
 from __future__ import annotations
 

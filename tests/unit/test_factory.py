@@ -3,29 +3,26 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-import pytest
 from langchain_core.tools import BaseTool
 
 import app.factory as factory
 from app.config import Settings
 from app.factory import build_indexer, build_library, build_store, open_app_graph
 from app.graph.build import NODES
-from app.indexing.indexers import EcsIndexer, InlineIndexer, NoIndexer
+from app.indexing.indexers import InlineIndexer, NoIndexer
 from app.storage.library import MemoryLibrary
-from app.storage.papers import LocalPaperStore, S3PaperStore
+from app.storage.papers import LocalPaperStore
 from app.storage.weaviate_library import WeaviateLibrary
 from tests.fakes import FakePaperTools
 
 
-@pytest.fixture(autouse=True)
-def fake_aws(monkeypatch):
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
-
-
 def settings(tmp_path, **values) -> Settings:
     return Settings(
-        _env_file=None, llm_api_key="test", data_dir=str(tmp_path), **values
+        _env_file=None,
+        llm_base_url="http://localhost/v1",
+        llm_api_key="test",
+        data_dir=str(tmp_path),
+        **values,
     )
 
 
@@ -39,21 +36,9 @@ def test_local_parts(tmp_path):
     assert isinstance(build_indexer(off, store, library), NoIndexer)
 
 
-async def test_cloud_parts(tmp_path):
-    cloud = settings(
-        tmp_path,
-        paper_store_backend="s3",
-        papers_bucket="papers",
-        library_backend="weaviate",
-        indexer_backend="ecs",
-        ecs_cluster="cluster",
-        ecs_indexer_task_definition="indexer",
-        ecs_subnets="subnet-1,subnet-2",
-    )
-    store, library = build_store(cloud), build_library(cloud)
-    assert isinstance(store, S3PaperStore)
+async def test_weaviate_library(tmp_path):
+    library = build_library(settings(tmp_path, library_backend="weaviate"))
     assert isinstance(library, WeaviateLibrary)
-    assert isinstance(build_indexer(cloud, store, library), EcsIndexer)
     await library.close()
 
 

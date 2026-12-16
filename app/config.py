@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field, SecretStr
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,22 +16,19 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
-        populate_by_name=True,
     )
 
-    # LLM: any OpenAI-compatible endpoint. Albert API serves DeepSeek.
-    llm_base_url: str = "https://albert.api.etalab.gouv.fr/v1"
-    llm_api_key: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("LLM_API_KEY", "ALBERT_API_KEY")
-    )
+    # LLM: OpenAI or any OpenAI-compatible API. The address and the key have no default.
+    llm_base_url: str | None = None
+    llm_api_key: SecretStr | None = None
     llm_model: str = "deepseek-v4-flash-0731"
     llm_fallback_model: str | None = "gpt-oss-120b"
     llm_temperature: float = 0.0
     llm_max_tokens: int = 8192
     llm_timeout_seconds: float = 120.0
 
-    # Embeddings. The key falls back to `llm_api_key` when empty.
-    embedding_base_url: str = "https://albert.api.etalab.gouv.fr/v1"
+    # Embeddings. The address and the key fall back to those of the LLM when empty.
+    embedding_base_url: str | None = None
     embedding_api_key: SecretStr | None = None
     embedding_model: str = "bge-m3"
     embedding_dimensions: int = 1024
@@ -45,21 +42,9 @@ class Settings(BaseSettings):
     arxiv_api_url: str = "https://export.arxiv.org/api/query"
 
     # Where things are stored
-    checkpoint_backend: Literal["memory", "dynamodb"] = "memory"
-    paper_store_backend: Literal["local", "s3"] = "local"
     library_backend: Literal["memory", "weaviate"] = "memory"
-    indexer_backend: Literal["inline", "ecs", "off"] = "inline"
-
+    indexer_backend: Literal["inline", "off"] = "inline"
     data_dir: str = ".data"
-    aws_region: str = "eu-west-3"
-    checkpoint_table: str = "research-agent-checkpoints"
-    checkpoint_ttl_days: int = 30
-    papers_bucket: str | None = None
-    ecs_cluster: str | None = None
-    ecs_indexer_task_definition: str | None = None
-    ecs_subnets: str = ""  # comma-separated
-    ecs_security_groups: str = ""  # comma-separated
-    ecs_indexer_container: str = "indexer"
 
     # Weaviate: http://localhost:8080 for Docker, or a Weaviate Cloud URL + key.
     weaviate_url: str = "http://localhost:8080"
@@ -73,7 +58,7 @@ class Settings(BaseSettings):
     langfuse_host: str = "https://cloud.langfuse.com"
 
     # API. With no token the API only accepts requests when APP_ENV=local.
-    app_env: Literal["local", "aws"] = "local"
+    app_env: Literal["local", "production"] = "local"
     api_auth_token: SecretStr | None = None
     log_level: str = "INFO"
 

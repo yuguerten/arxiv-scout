@@ -17,24 +17,22 @@ from app.checkpoints import open_checkpointer
 from app.config import Settings
 from app.embeddings import build_embeddings
 from app.graph import build_graph
-from app.indexing.indexers import EcsIndexer, InlineIndexer, NoIndexer
+from app.indexing.indexers import InlineIndexer, NoIndexer
 from app.indexing.pipeline import IndexingPipeline
 from app.llm import build_chat_model, build_chat_models, build_report_model
 from app.ports import Deps, Indexer, Library, PaperStore
 from app.research.mcp_client import open_paper_tools
 from app.storage.library import MemoryLibrary
-from app.storage.papers import LocalPaperStore, S3PaperStore
+from app.storage.papers import LocalPaperStore
 from app.storage.weaviate_library import WeaviateLibrary
 
 logger = logging.getLogger(__name__)
 
-# Local only: time given to a background indexing job when the app stops.
+# Time given to a background indexing job when the app stops.
 INDEXING_GRACE_SECONDS = 60
 
 
 def build_store(settings: Settings) -> PaperStore:
-    if settings.paper_store_backend == "s3":
-        return S3PaperStore.from_settings(settings)
     return LocalPaperStore(settings.data_dir)
 
 
@@ -46,8 +44,6 @@ def build_library(settings: Settings) -> Library:
 
 
 def build_indexer(settings: Settings, store: PaperStore, library: Library) -> Indexer:
-    if settings.indexer_backend == "ecs":
-        return EcsIndexer(settings)
     if settings.indexer_backend == "off":
         return NoIndexer()
     return InlineIndexer(IndexingPipeline(store, library))
@@ -76,7 +72,7 @@ async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph
                 store=store,
                 indexer=indexer,
             )
-            yield build_graph(deps, settings, open_checkpointer(settings))
+            yield build_graph(deps, settings, open_checkpointer())
             if isinstance(indexer, InlineIndexer):
                 try:
                     await asyncio.wait_for(indexer.wait(), INDEXING_GRACE_SECONDS)

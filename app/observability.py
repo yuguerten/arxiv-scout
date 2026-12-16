@@ -1,4 +1,4 @@
-"""Logs for CloudWatch and traces for Langfuse."""
+"""JSON logs, and traces for Langfuse."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 # These log full URLs, request bodies or prompts at INFO or DEBUG.
-NOISY_LOGGERS = ("httpx", "httpcore", "openai", "boto3", "botocore", "urllib3")
+NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
 MAX_ERROR_LENGTH = 300
 
 
 class JsonFormatter(logging.Formatter):
-    """One JSON object per line, which CloudWatch Logs Insights can query.
+    """One JSON object per line, easy to search with any log tool.
 
     Extra data goes through `extra={"fields": {...}}`.
     """
