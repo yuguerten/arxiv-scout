@@ -2,21 +2,10 @@
 
 from __future__ import annotations
 
-import math
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 
 from app.models import PaperCandidate
-
-
-def _normalise(values: Iterable[float]) -> list[float]:
-    values = list(values)
-    if not values:
-        return []
-    low, high = min(values), max(values)
-    if math.isclose(low, high):
-        return [1.0 for _ in values]
-    return [(value - low) / (high - low) for value in values]
 
 
 def recent_papers(
@@ -28,60 +17,43 @@ def recent_papers(
     return [paper for paper in papers if lower_bound <= paper.published_at <= as_of]
 
 
-def rank_papers(
-    papers: Sequence[PaperCandidate],
-    relevance: Mapping[str, float],
-    as_of: date,
-    *,
-    prefer_recent: bool = False,
-    well_known: Collection[str] = (),
+def best_papers(
+    ranked: Sequence[PaperCandidate], limit: int, extra: int = 3
 ) -> list[PaperCandidate]:
-    """Sort papers by relevance first, then by importance, or by date when asked.
+    """The first `limit` papers, and up to `extra` more with the last one's score.
 
-    Importance is the number of citations, plus a bonus for the papers the LLM named
-    as well known: citation counts are often missing. Dividing citations by age, or
-    adding points for a new paper, buries the original work on a topic, so both only
-    apply with `prefer_recent`.
-
-    `relevance` holds the LLM's score by arXiv ID. It used to be the number of
-    words shared with the query, which buried good papers that use other words.
+    Without the extra places, chance would choose between equally good papers.
     """
 
-    citation_values: list[float] = []
-    freshness_values: list[float] = []
-    for paper in papers:
-        age_years = max((as_of - paper.published_at).days / 365.25, 0.25)
-        citations = max(paper.citation_count or 0, 0)
-        citation_values.append(
-            math.log1p(citations) / (age_years if prefer_recent else 1.0)
-        )
-        freshness_values.append(1.0 / (1.0 + age_years))
+    if len(ranked) <= limit:
+        return list(ranked)
+    last = ranked[limit - 1].relevance_score
+    ties = [p for p in ranked[limit : limit + extra] if p.relevance_score == last]
+    return [*ranked[:limit], *ties]
 
-    ranked: list[PaperCandidate] = []
-    for paper, citation, freshness in zip(
-        papers,
-        _normalise(citation_values),
-        _normalise(freshness_values),
-        strict=True,
-    ):
-        relevance_score = relevance[paper.arxiv_id]
-        extra = freshness if prefer_recent else float(paper.arxiv_id in well_known)
-        known = (paper.abstract, paper.authors, paper.pdf_url, paper.citation_source)
-        metadata = sum(bool(value) for value in known) / len(known)
-        ranked.append(
-            paper.model_copy(
-                update={
-                    "relevance_score": relevance_score,
-                    "citation_score": citation,
-                    "recency_score": freshness,
-                    "metadata_score": metadata,
-                    "final_score": (
-                        0.55 * relevance_score
-                        + 0.20 * citation
-                        + 0.15 * extra
-                        + 0.10 * metadata
-                    ),
-                }
-            )
-        )
-    return sorted(ranked, key=lambda paper: paper.final_score, reverse=True)
+
+def rank_papers(
+    papers: Sequence[PaperCandidate],
+    scores: Mapping[str, float],
+    *,
+    named: Collection[str] = (),
+    prefer_recent: bool = False,
+) -> list[PaperCandidate]:
+    """Sort papers by how well they answer the question. Fame plays no part.
+
+    `scores` holds the answer score by arXiv ID, from 0 to 1. The papers the user
+    `named` come first, whatever their score. With `prefer_recent`, the newest of
+    two papers with the same score wins. Citation counts are left out on purpose:
+    they pushed papers that answer the question behind well-known ones.
+    """
+
+    ranked = [
+        paper.model_copy(update={"relevance_score": scores[paper.arxiv_id]})
+        for paper in papers
+    ]
+
+    def key(paper: PaperCandidate) -> tuple[bool, float, int]:
+        newest = -paper.published_at.toordinal() if prefer_recent else 0
+        return paper.arxiv_id not in named, -paper.relevance_score, newest
+
+    return sorted(ranked, key=key)

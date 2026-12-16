@@ -18,9 +18,20 @@ import app.api.runs as runs_module
 from app.api.main import create_app
 from app.checkpoints import open_checkpointer
 from app.config import Settings
-from app.graph.state import Citation, ResearchState
+from app.graph.state import (
+    Citation,
+    KeptPaper,
+    ResearchBrief,
+    ResearchState,
+    ResearchTask,
+)
 
 ASK_FIRST = "vague question"
+CONFIRM_BRIEF = "question with a brief to confirm"
+BRIEF_TEXT = (
+    "Here is what I will research:\n\nTopic: x\n\n"
+    "Reply OK to start, or say what to change."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -38,8 +49,11 @@ def make_settings(**values) -> Settings:
     return Settings(_env_file=None, **{**defaults, **values})
 
 
-def make_graph(search_gate: asyncio.Event | None = None, fail_in: str | None = None):
-    """`search_gate` holds the search node; `fail_in` names a node that raises."""
+def make_graph(research_gate: asyncio.Event | None = None, fail_in: str | None = None):
+    """The real node names in a line, with both kinds of pause.
+
+    `research_gate` holds the research node; `fail_in` names a node that raises.
+    """
     failing = {fail_in}
 
     def maybe_fail(node: str) -> None:
@@ -54,17 +68,27 @@ def make_graph(search_gate: asyncio.Event | None = None, fail_in: str | None = N
             maybe_fail("clarify")
         return {"refined_question": f"{state['question']} {answer}"}
 
-    def plan(state):
-        maybe_fail("plan")
-        return {"queries": ["a", "b"], "round": 1}
+    def scout(state):
+        return {"scouted": [], "candidates": {}}
 
-    async def search(state):
-        if search_gate:
-            await search_gate.wait()
-        return {"candidates": {}}
+    def brief(state):
+        return {"brief": ResearchBrief(topic="x", setting="y", answer_type="z")}
 
-    def grade(state):
-        return {"approved": []}
+    def confirm(state):
+        if state["question"] == CONFIRM_BRIEF:
+            answer = interrupt({"type": "brief", "question": BRIEF_TEXT})
+            return {"refined_question": f"{state['question']} {answer}"}
+        return {}
+
+    def supervise(state):
+        maybe_fail("supervise")
+        return {"pending": [ResearchTask(topic="a"), ResearchTask(topic="b")]}
+
+    async def research(state):
+        if research_gate:
+            await research_gate.wait()
+        kept = KeptPaper(arxiv_id="2501.1", relevance="direct", reason="fits")
+        return {"round": 1, "pending": [], "kept": {"2501.1": kept}}
 
     def write(state):
         source = Citation(
@@ -78,13 +102,13 @@ def make_graph(search_gate: asyncio.Event | None = None, fail_in: str | None = N
         }
 
     builder = StateGraph(ResearchState)
-    nodes = [clarify, plan, search, grade, write]
+    nodes = [clarify, scout, brief, confirm, supervise, research, write]
     for node in nodes:
         builder.add_node(node.__name__, node)
     names = [START, *(node.__name__ for node in nodes), END]
     for left, right in pairwise(names):
         builder.add_edge(left, right)
-    return builder.compile(checkpointer=open_checkpointer(make_settings()))
+    return builder.compile(checkpointer=open_checkpointer())
 
 
 @asynccontextmanager
@@ -127,12 +151,15 @@ async def test_run_streams_progress_then_report():
     async with open_client() as client:
         events = await ask(client)
         names = [name for name, _ in events]
-        assert names == ["started", *["progress"] * 5, "report"]
-        assert events[2][1] == {
-            "node": "plan",
-            "message": "Planned the searches",
-            "counts": {"queries": 2, "round": 1},
+        assert names == ["started", *["progress"] * 6, "report"]
+        nodes = [data["node"] for name, data in events if name == "progress"]
+        assert nodes == ["clarify", "scout", "brief", "supervise", "research", "write"]
+        assert events[4][1] == {
+            "node": "supervise",
+            "message": "Chose what to research next",
+            "counts": {"pending": 2},
         }
+        assert events[5][1]["counts"] == {"kept": 1, "round": 1}
         report = events[-1][1]
         assert report["status"] == "complete"
         assert report["citations"][0]["arxiv_id"] == "2501.1"
@@ -145,11 +172,15 @@ async def test_run_streams_progress_then_report():
 async def test_clarification_pauses_then_answer_resumes():
     async with open_client() as client:
         events = await ask(client, ASK_FIRST)
-        assert events[-1] == ("clarification", {"question": "Which field?"})
+        assert events[-1] == (
+            "clarification",
+            {"question": "Which field?", "type": "clarification"},
+        )
         thread_id = events[0][1]["thread_id"]
 
         view = (await client.get(f"/research/{thread_id}")).json()
         assert (view["status"], view["question"]) == ("waiting", "Which field?")
+        assert view["question_type"] == "clarification"
 
         url = f"/research/{thread_id}/answer"
         response = await client.post(url, json={"answer": "biology"})
@@ -159,6 +190,33 @@ async def test_clarification_pauses_then_answer_resumes():
 
         again = await client.post(url, json={"answer": "biology"})
         assert again.status_code == 409
+
+
+async def test_brief_is_sent_as_a_clarification_with_its_type():
+    async with open_client() as client:
+        events = await ask(client, CONFIRM_BRIEF)
+        assert events[-1] == (
+            "clarification",
+            {"question": BRIEF_TEXT, "type": "brief"},
+        )
+        progress = [data["node"] for name, data in events if name == "progress"]
+        assert progress == ["clarify", "scout", "brief"]
+        thread_id = events[0][1]["thread_id"]
+
+        view = (await client.get(f"/research/{thread_id}")).json()
+        assert (view["status"], view["question_type"]) == ("waiting", "brief")
+
+        url = f"/research/{thread_id}/answer"
+        response = await client.post(url, json={"answer": "OK"})
+        resumed = read_events(response.text)
+        progress = [data["node"] for name, data in resumed if name == "progress"]
+        assert progress == ["supervise", "research", "write"]
+        assert resumed[-1][0] == "report"
+        assert "OK" in resumed[-1][1]["report"]
+
+
+def test_run_timeout_leaves_time_for_the_agents():
+    assert runs_module.RUN_TIMEOUT_SECONDS == 40 * 60
 
 
 async def test_two_answers_at_once_run_only_once():
@@ -194,7 +252,7 @@ async def test_huge_body_is_refused():
 
 
 async def test_failure_is_reported_without_internals(capsys):
-    async with open_client(make_graph(fail_in="plan")) as client:
+    async with open_client(make_graph(fail_in="supervise")) as client:
         events = await ask(client)
         assert events[-1][0] == "error"
         assert "secret" not in json.dumps(events)
@@ -208,7 +266,7 @@ async def test_failure_is_reported_without_internals(capsys):
 
 
 async def test_token_is_required_when_set():
-    async with open_client(app_env="aws", api_auth_token="right") as client:
+    async with open_client(app_env="production", api_auth_token="right") as client:
         url = f"/research/{uuid4()}"
         assert (await client.get(url)).status_code == 401
         wrong = {"Authorization": "Bearer wröng".encode()}
@@ -224,9 +282,11 @@ async def test_token_is_required_when_set():
 
 
 @pytest.mark.parametrize("token", [None, "", "  "])
-def test_aws_refuses_to_start_without_token(token):
+def test_production_refuses_to_start_without_token(token):
     with pytest.raises(RuntimeError, match="API_AUTH_TOKEN"):
-        create_app(make_settings(app_env="aws", api_auth_token=token), make_graph())
+        create_app(
+            make_settings(app_env="production", api_auth_token=token), make_graph()
+        )
 
 
 async def test_run_cap_heartbeat_and_running_thread(monkeypatch):

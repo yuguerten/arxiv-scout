@@ -52,8 +52,13 @@ _MAX_TITLE_RESULTS = 100  # a short title also matches many other papers
 _MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
 
-def build_arxiv_query(query: str) -> str:
-    """Render natural or phrase-planned text as a fielded arXiv query."""
+def build_arxiv_query(query: str, any_word: bool = False) -> str:
+    """Render natural or phrase-planned text as a fielded arXiv query.
+
+    Every word must match, or with `any_word` at least one.
+    """
+
+    joiner = " OR " if any_word else " AND "
 
     if '"' not in query and not re.search(r"\b(?:AND|OR|ANDNOT)\b", query):
         concepts = re.split(r"[.,;:!?()\n]+", query)
@@ -104,14 +109,14 @@ def build_arxiv_query(query: str) -> str:
             clause = token_clause(tokens[0])
         else:
             phrase = " ".join(tokens)
-            fallback = " AND ".join(token_clause(token) for token in tokens)
+            fallback = joiner.join(token_clause(token) for token in tokens)
             clause = f'(ti:"{phrase}" OR abs:"{phrase}" OR ({fallback}))'
         if clause not in clauses:
             clauses.append(clause)
 
     if not clauses:
         raise ValueError("arXiv query must contain at least one searchable term")
-    return " AND ".join(clauses)
+    return joiner.join(clauses)
 
 
 def _submitted(period: Period) -> str:
@@ -207,9 +212,13 @@ class ArxivSource:
         self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
 
     async def search(
-        self, query: str, max_results: int = 10, period: Period | None = None
+        self,
+        query: str,
+        max_results: int = 10,
+        period: Period | None = None,
+        any_word: bool = False,
     ) -> list[PaperCandidate]:
-        search_query = build_arxiv_query(query)
+        search_query = build_arxiv_query(query, any_word)
         if period:
             search_query = f"({search_query}) AND {_submitted(period)}"
         return await self._fetch(search_query, max_results)
@@ -224,6 +233,15 @@ class ArxivSource:
         papers = await self._fetch(query, _MAX_TITLE_RESULTS)
         return [paper for paper in papers if _has_title(paper, wanted)]
 
+    async def get_papers(self, arxiv_ids: Sequence[str]) -> list[PaperCandidate]:
+        """The papers with these IDs, in one request. Unknown IDs are skipped."""
+
+        ids = list(dict.fromkeys(without_version(i) for i in arxiv_ids if i.strip()))
+        if not ids:
+            return []
+        params = {"id_list": ",".join(ids), "max_results": len(ids)}
+        return await self._get(params)
+
     async def _fetch(self, search_query: str, max_results: int) -> list[PaperCandidate]:
         params = {
             "search_query": search_query,
@@ -232,6 +250,9 @@ class ArxivSource:
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
+        return await self._get(params)
+
+    async def _get(self, params: dict) -> list[PaperCandidate]:
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
         headers = {"User-Agent": "agentic-literature-researcher/0.1"}
         async with self._pacer:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -33,7 +34,7 @@ class RequestPacer:
         self._lock.release()
 
 
-def _retry_after_seconds(response: httpx.Response) -> float | None:
+def retry_after_seconds(response: httpx.Response) -> float | None:
     """Read the delay asked by the server; the header can also be a date."""
 
     try:
@@ -50,16 +51,20 @@ async def request_with_retries(
     retries: int = 3,
     rate_limit_delay: float = 10.0,
     retry_statuses: set[int] | None = None,
+    give_up: Callable[[httpx.Response], bool] = lambda _: False,
     **kwargs: Any,
 ) -> httpx.Response:
-    """Run a bounded retry loop for transient scholarly API failures."""
+    """Run a bounded retry loop for transient scholarly API failures.
+
+    `give_up` returns a reply at once when waiting a little cannot help.
+    """
 
     retry_statuses = retry_statuses or {408, 429, 500, 502, 503, 504}
     last_error: Exception | None = None
     for attempt in range(retries):
         try:
             response = await client.request(method, url, **kwargs)
-            if response.status_code not in retry_statuses:
+            if response.status_code not in retry_statuses or give_up(response):
                 return response
             last_error = httpx.HTTPStatusError(
                 f"Transient HTTP status {response.status_code}",
@@ -68,7 +73,7 @@ async def request_with_retries(
             )
             if attempt == retries - 1:
                 return response
-            retry_after = _retry_after_seconds(response)
+            retry_after = retry_after_seconds(response)
             if retry_after is not None:
                 delay = retry_after
             elif response.status_code == 429:

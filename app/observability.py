@@ -1,4 +1,4 @@
-"""Logs for CloudWatch and traces for Langfuse."""
+"""JSON logs, and traces for Langfuse."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from app.config import Settings
 logger = logging.getLogger(__name__)
 
 # These log full URLs, request bodies or prompts at INFO or DEBUG.
-NOISY_LOGGERS = ("httpx", "httpcore", "openai", "boto3", "botocore", "urllib3")
+NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3")
 MAX_ERROR_LENGTH = 300
 
 
 class JsonFormatter(logging.Formatter):
-    """One JSON object per line, which CloudWatch Logs Insights can query.
+    """One JSON object per line, easy to search with any log tool.
 
     Extra data goes through `extra={"fields": {...}}`.
     """
@@ -95,6 +95,23 @@ class Tracing:
                 "langfuse_trace_name": "research",
             },
         }
+
+    @property
+    def enabled(self) -> bool:
+        return self._client is not None
+
+    def last_trace_url(self) -> str | None:
+        """Link to the trace of the last graph run, or None when unknown."""
+        if self._client is None or not self._callbacks:
+            return None
+        trace_id = self._callbacks[0].last_trace_id
+        if not trace_id:
+            return None
+        try:
+            return self._client.get_trace_url(trace_id=trace_id)
+        except Exception:
+            logger.warning("Langfuse trace link unavailable", exc_info=True)
+            return None
 
     def close(self) -> None:
         """Send what is still in memory. Blocks: call it once, at shutdown."""

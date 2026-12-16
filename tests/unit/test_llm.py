@@ -7,7 +7,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from app.config import Settings
-from app.llm import NoAnswerError, ask_structured, build_chat_model
+from app.llm import (
+    NoAnswerError,
+    ask_structured,
+    ask_text,
+    build_chat_model,
+    build_report_model,
+)
 from tests.fakes import FakeChatModel
 
 
@@ -65,10 +71,12 @@ async def test_fallback_answers_when_the_main_model_fails() -> None:
     assert len(main.calls) == len(backup.calls) == 2
 
 
-def test_missing_key_is_a_clear_error() -> None:
-    settings = Settings(_env_file=None).model_copy(update={"llm_api_key": None})
+@pytest.mark.parametrize("missing", ["llm_api_key", "llm_base_url"])
+def test_missing_key_or_address_is_a_clear_error(missing) -> None:
+    values = {"llm_api_key": "test", "llm_base_url": "http://localhost/v1"}
+    settings = Settings(_env_file=None, **{**values, missing: None})
 
-    with pytest.raises(ValueError, match="LLM_API_KEY"):
+    with pytest.raises(ValueError, match=missing.upper()):
         build_chat_model(settings)
 
 
@@ -127,3 +135,44 @@ async def test_real_client_asks_for_json_without_tools_and_falls_back() -> None:
     for request in requests:
         assert request["response_format"]["type"] == "json_schema"
         assert "tools" not in request and "tool_choice" not in request
+
+
+@pytest.mark.parametrize("failure", ["timeout", "cut off"])
+async def test_report_switches_model_after_one_failed_try(failure: str) -> None:
+    models: list[str] = []
+
+    async def handle(reader, writer) -> None:
+        head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+        size = int(head.split("content-length: ")[1].split("\r\n")[0])
+        models.append(json.loads(await reader.readexactly(size))["model"])
+        if models[-1] == "main" and failure == "timeout":
+            await asyncio.sleep(1)  # longer than the client waits
+        else:
+            cut = models[-1] == "main"
+            message = {"role": "assistant", "content": "The" if cut else "The report."}
+            reason = "length" if cut else "stop"
+            choice = {"index": 0, "finish_reason": reason, "message": message}
+            data = json.dumps(
+                {"id": "1", "object": "chat.completion", "choices": [choice]}
+            ).encode()
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                + f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode()
+                + data
+            )
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    async with server:
+        settings = Settings(
+            _env_file=None,
+            llm_base_url=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1",
+            llm_api_key="test",
+            llm_model="main",
+            llm_fallback_model="backup",
+            llm_timeout_seconds=0.2,
+        )
+        text = await ask_text(build_report_model(settings), MESSAGES)
+
+    assert text == "The report."
+    assert models == ["main", "backup"]

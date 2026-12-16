@@ -3,16 +3,14 @@ import sys
 from datetime import date
 from types import SimpleNamespace
 
-import boto3
 import httpx
 import pytest
-from botocore.stub import Stubber
 from pypdf import PdfWriter
 
 from app.config import Settings
 from app.indexing import __main__ as cli
 from app.indexing import pipeline as pipeline_module
-from app.indexing.indexers import EcsIndexer, InlineIndexer
+from app.indexing.indexers import InlineIndexer
 from app.indexing.pdf import PdfDownloader, extract_text
 from app.indexing.pipeline import IndexingPipeline
 from app.models import PaperCandidate
@@ -169,65 +167,6 @@ async def test_inline_indexer_returns_before_the_work_is_done(store, library) ->
 
     await indexer.wait()
     assert await library.has_paper("2401.00001")
-
-
-ECS_SETTINGS = Settings(
-    _env_file=None,
-    ecs_cluster="cluster",
-    ecs_indexer_task_definition="indexer",
-    ecs_subnets="subnet-1, subnet-2",
-    ecs_security_groups="sg-1",
-)
-
-
-@pytest.fixture
-def ecs():
-    client = boto3.client(
-        "ecs",
-        region_name="eu-west-3",
-        aws_access_key_id="test",
-        aws_secret_access_key="test",
-    )
-    with Stubber(client) as stubber:
-        yield client, stubber
-
-
-async def test_ecs_indexer_starts_the_indexing_command(ecs) -> None:
-    client, stubber = ecs
-    command = ["python", "-m", "app.indexing", "--ids", "2401.00001"]
-    stubber.add_response(
-        "run_task",
-        {"tasks": [{"taskArn": "arn:task"}], "failures": []},
-        {
-            "cluster": "cluster",
-            "taskDefinition": "indexer",
-            "launchType": "FARGATE",
-            "networkConfiguration": {
-                "awsvpcConfiguration": {
-                    "subnets": ["subnet-1", "subnet-2"],
-                    "securityGroups": ["sg-1"],
-                    "assignPublicIp": "ENABLED",
-                }
-            },
-            "overrides": {
-                "containerOverrides": [{"name": "indexer", "command": command}]
-            },
-        },
-    )
-
-    await EcsIndexer(ECS_SETTINGS, client).submit(["2401.00001v2"])
-
-    stubber.assert_no_pending_responses()
-
-
-async def test_ecs_failure_in_the_response_is_raised(ecs) -> None:
-    client, stubber = ecs
-    stubber.add_response(
-        "run_task", {"tasks": [], "failures": [{"reason": "RESOURCE:MEMORY"}]}
-    )
-
-    with pytest.raises(RuntimeError, match="RESOURCE:MEMORY"):
-        await EcsIndexer(ECS_SETTINGS, client).submit(["2401.00001"])
 
 
 def test_cli_exit_code_tells_if_a_paper_failed(store, library, monkeypatch) -> None:

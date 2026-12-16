@@ -14,7 +14,7 @@ def paper(index: int) -> PaperCandidate:
         title=f"Paper {index}",
         arxiv_url=f"https://arxiv.org/abs/2401.0000{index}",
         published_at=date(2024, 1, 1),
-        final_score=index / 10,
+        relevance_score=index / 10,
     )
 
 

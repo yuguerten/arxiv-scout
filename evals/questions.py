@@ -11,6 +11,7 @@ import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Literal, get_args
 
 import httpx
 from pydantic import BaseModel, Field
@@ -22,6 +23,9 @@ QUESTIONS_FILE = Path(__file__).parent / "questions.jsonl"
 ARXIV_URL = "https://export.arxiv.org/api/query"
 SECONDS_BETWEEN_REQUESTS = 3.5  # arXiv asks for at most one request every 3 seconds
 BATCH_SIZE = 40
+# dev: used to tune the agent. holdout: only to report a result, never to tune.
+Split = Literal["dev", "holdout"]
+SPLITS: tuple[str, ...] = get_args(Split)
 
 
 class LabelledPaper(BaseModel):
@@ -38,6 +42,7 @@ class Question(BaseModel):
     relevant: list[LabelledPaper]  # known good papers, NOT all good papers
     not_relevant: list[LabelledPaper] = Field(default_factory=list)
     reviewed: bool = False
+    split: Split = "dev"
 
     @property
     def has_answer(self) -> bool:

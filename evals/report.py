@@ -58,6 +58,11 @@ def to_markdown(
             f"- Time per question: median {summary.median_seconds:.0f}s, "
             f"slowest {summary.slowest_seconds:.0f}s"
         )
+    if summary.median_tool_calls is not None:
+        lines.append(
+            f"- Researcher tool calls per run: median {summary.median_tool_calls:.0f}, "
+            f"most {summary.most_tool_calls}"
+        )
     lines.append(
         f"- Rate limits: {summary.rate_limited_failures} runs failed because of one "
         f"(they count as failures above), {summary.rate_limited_warnings} finished "
@@ -80,8 +85,9 @@ def to_markdown(
         "",
         "## Each question",
         "",
-        "| Question | Agent status | Known papers found | Candidates | Time | Problem |",
-        "|---|---|---|---|---|---|",
+        "| Question | Agent status | Known papers found | Kept | Candidates "
+        "| Tool calls | Time | Problem |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     to_review = []
     for run in runs:
@@ -100,9 +106,11 @@ def to_markdown(
             found = "refused" if is_correct_refusal(run) else "did not refuse"
         problem = run.error or "; ".join(run.citation_problems)
         problem = " ".join(problem.replace("|", "/").split())[:200]
+        calls = "" if run.researcher_tool_calls is None else run.researcher_tool_calls
         lines.append(
             f"| {question.id} | {run.status or 'failed'} | {found} "
-            f"| {len(run.candidate_ids)} | {run.seconds:.0f}s | {problem} |"
+            f"| {len(run.kept_ids)} | {len(run.candidate_ids)} | {calls} "
+            f"| {run.seconds:.0f}s | {problem} |"
         )
     if to_review:
         lines += [

@@ -1,4 +1,4 @@
-"""Embeddings from any OpenAI-compatible endpoint (bge-m3 on Albert by default)."""
+"""Embeddings from any OpenAI-compatible endpoint (bge-m3 by default)."""
 
 from __future__ import annotations
 
@@ -48,9 +48,13 @@ def build_embeddings(settings: Settings) -> Embeddings:
     key = settings.embedding_api_key or settings.llm_api_key
     if key is None or not key.get_secret_value():
         raise ValueError("Set EMBEDDING_API_KEY or LLM_API_KEY to use embeddings")
+    base_url = settings.embedding_base_url or settings.llm_base_url
+    if not base_url:
+        # Otherwise the client would send the key to its own default provider.
+        raise ValueError("Set EMBEDDING_BASE_URL or LLM_BASE_URL to use embeddings")
     return CheckedEmbeddings(
         model=settings.embedding_model,
-        base_url=settings.embedding_base_url,
+        base_url=base_url,
         api_key=key,
         expected_dimensions=settings.embedding_dimensions,
         chunk_size=_BATCH_SIZE,

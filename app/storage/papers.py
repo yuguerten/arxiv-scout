@@ -1,6 +1,4 @@
-"""Original files of each paper, in a local folder or in S3.
-
-Both use the same keys:
+"""Original files of each paper, in a local folder:
     papers/{id}/metadata.json
     papers/{id}/paper.pdf
     raw/{key}.json
@@ -13,15 +11,10 @@ import asyncio
 import json
 import os
 import tempfile
-from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-import boto3
-from botocore.exceptions import ClientError
-
-from app.config import Settings
 from app.models import PaperCandidate
 from app.storage.ids import normalize_arxiv_id
 
@@ -39,20 +32,11 @@ def _raw_key(key: str) -> str:
     return f"raw/{quote(key, safe='/')}.json"
 
 
-class _FilePaperStore(ABC):
-    """Shared logic. Subclasses only read, write and list bytes by key.
+class LocalPaperStore:
+    """Reading and writing files blocks, so it always runs in a worker thread."""
 
-    Those three methods block, so they always run in a worker thread.
-    """
-
-    @abstractmethod
-    def _write(self, key: str, content: bytes, content_type: str) -> None: ...
-
-    @abstractmethod
-    def _read(self, key: str) -> bytes | None: ...
-
-    @abstractmethod
-    def _list(self, prefix: str) -> list[str]: ...
+    def __init__(self, data_dir: str | Path) -> None:
+        self._root = Path(data_dir)
 
     async def save_paper(self, paper: PaperCandidate) -> None:
         paper = paper.model_copy(
@@ -60,7 +44,7 @@ class _FilePaperStore(ABC):
         )
         content = paper.model_dump_json(indent=2).encode()
         key = _paper_key(paper.arxiv_id, _METADATA)
-        await asyncio.to_thread(self._write, key, content, "application/json")
+        await asyncio.to_thread(self._write, key, content)
 
     async def get_paper(self, arxiv_id: str) -> PaperCandidate | None:
         content = await asyncio.to_thread(self._read, _paper_key(arxiv_id, _METADATA))
@@ -68,7 +52,7 @@ class _FilePaperStore(ABC):
 
     async def save_pdf(self, arxiv_id: str, content: bytes) -> None:
         key = _paper_key(arxiv_id, "paper.pdf")
-        await asyncio.to_thread(self._write, key, content, "application/pdf")
+        await asyncio.to_thread(self._write, key, content)
 
     async def get_pdf(self, arxiv_id: str) -> bytes | None:
         return await asyncio.to_thread(self._read, _paper_key(arxiv_id, "paper.pdf"))
@@ -83,14 +67,9 @@ class _FilePaperStore(ABC):
 
     async def save_raw(self, key: str, payload: Any) -> None:
         content = json.dumps(payload, ensure_ascii=False, default=str).encode()
-        await asyncio.to_thread(self._write, _raw_key(key), content, "application/json")
+        await asyncio.to_thread(self._write, _raw_key(key), content)
 
-
-class LocalPaperStore(_FilePaperStore):
-    def __init__(self, data_dir: str | Path) -> None:
-        self._root = Path(data_dir)
-
-    def _write(self, key: str, content: bytes, content_type: str) -> None:
+    def _write(self, key: str, content: bytes) -> None:
         path = self._root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         # Write then rename, so a crash never leaves half a file.
@@ -112,35 +91,3 @@ class LocalPaperStore(_FilePaperStore):
     def _list(self, prefix: str) -> list[str]:
         files = (self._root / prefix).rglob("*")
         return [path.relative_to(self._root).as_posix() for path in files]
-
-
-class S3PaperStore(_FilePaperStore):
-    def __init__(self, bucket: str, region: str) -> None:
-        self._bucket = bucket
-        self._s3 = boto3.client("s3", region_name=region)
-
-    @classmethod
-    def from_settings(cls, settings: Settings) -> S3PaperStore:
-        if not settings.papers_bucket:
-            raise ValueError("Set PAPERS_BUCKET to use the S3 paper store")
-        return cls(settings.papers_bucket, settings.aws_region)
-
-    def _write(self, key: str, content: bytes, content_type: str) -> None:
-        self._s3.put_object(
-            Bucket=self._bucket, Key=key, Body=content, ContentType=content_type
-        )
-
-    def _read(self, key: str) -> bytes | None:
-        try:
-            response = self._s3.get_object(Bucket=self._bucket, Key=key)
-            return response["Body"].read()
-        except ClientError as error:
-            if error.response["Error"]["Code"] == "NoSuchKey":
-                return None
-            raise
-
-    def _list(self, prefix: str) -> list[str]:
-        pages = self._s3.get_paginator("list_objects_v2").paginate(
-            Bucket=self._bucket, Prefix=prefix
-        )
-        return [item["Key"] for page in pages for item in page.get("Contents", [])]

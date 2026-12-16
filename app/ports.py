@@ -1,7 +1,7 @@
 """Interfaces between the agent and the outside world.
 
-The graph only knows these. Each one has a local version, used in tests and on a
-laptop, and a cloud version, chosen in `app/factory.py` from the settings.
+The graph only knows these. `app/factory.py` chooses the parts behind them from the
+settings, and tests pass fakes.
 """
 
 from __future__ import annotations
@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_core.tools import BaseTool
 
 from app.models import PaperCandidate, Passage, Period
 
@@ -33,7 +33,7 @@ class CitationSource(Protocol):
 
 
 class PaperStore(Protocol):
-    """Original files: S3, or a local folder."""
+    """Original files, in a local folder."""
 
     async def save_paper(self, paper: PaperCandidate) -> None: ...
     async def get_paper(self, arxiv_id: str) -> PaperCandidate | None: ...
@@ -48,6 +48,12 @@ class Library(Protocol):
 
     async def search(self, query: str, limit: int = 10) -> list[Passage]:
         """Hybrid search: exact words and meaning together."""
+        ...
+
+    async def search_paper(
+        self, arxiv_id: str, query: str, limit: int = 5
+    ) -> list[Passage]:
+        """Hybrid search inside the passages of one paper."""
         ...
 
     async def replace_paper(self, arxiv_id: str, passages: Sequence[Passage]) -> None:
@@ -68,10 +74,10 @@ class Indexer(Protocol):
 class Deps:
     """Everything the graph needs. Tests pass fakes."""
 
-    llm: BaseChatModel
-    papers: PaperSource
-    citations: CitationSource
+    llm: BaseChatModel  # structured answers, with its fallback
+    agent_llm: BaseChatModel  # tool calling: supervisor and researchers
+    tools: Sequence[BaseTool]  # paper tools, from the MCP server `papers`
     store: PaperStore
-    library: Library
     indexer: Indexer
-    embeddings: Embeddings | None = None
+    agent_fallback: BaseChatModel | None = None
+    report_llm: BaseChatModel | None = None  # writes the report; `llm` when None

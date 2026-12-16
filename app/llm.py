@@ -9,6 +9,7 @@ from typing import Any, TypeVar, cast
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableLambda
 from langchain_openai import ChatOpenAI
 from openai import LengthFinishReasonError, RateLimitError
 from pydantic import BaseModel, ValidationError
@@ -16,6 +17,8 @@ from pydantic import BaseModel, ValidationError
 from app.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
+
+MAX_RETRIES = 4  # with backoff: APIs limit requests per minute
 
 
 class NoAnswerError(Exception):
@@ -26,15 +29,55 @@ class NoAnswerError(Exception):
     """
 
 
+class CutOffError(Exception):
+    """The model stopped in the middle of its answer."""
+
+
 def build_chat_model(settings: Settings) -> BaseChatModel:
     """Build the main model, with a second one that answers when the first fails."""
 
-    if settings.llm_api_key is None:
-        # Without this check the OpenAI client would silently pick up
-        # OPENAI_API_KEY and send it to another provider.
-        raise ValueError("set LLM_API_KEY or ALBERT_API_KEY")
+    model, fallback = build_chat_models(settings)
+    if fallback is None:
+        return model
+    # LangChain's wrapper has the same `ainvoke` but is not a BaseChatModel
+    # subclass, hence the cast. Structured calls only ever use `ainvoke`.
+    return cast(BaseChatModel, model.with_fallbacks([fallback]))
 
-    def chat_model(name: str) -> ChatOpenAI:
+
+def build_report_model(settings: Settings) -> BaseChatModel:
+    """The main model gets one try at the report, then the second model writes it.
+
+    A slow report used to take 5 timeouts of 2 minutes before the second model was
+    asked. A report cut off by the token limit counts as a failed try too.
+    """
+
+    model, fallback = build_chat_models(settings, retries=0)
+    if fallback is None:
+        return model
+    one_try = model | RunnableLambda(_complete)
+    return cast(BaseChatModel, one_try.with_fallbacks([fallback]))
+
+
+def _complete(reply: AIMessage) -> AIMessage:
+    if reply.response_metadata.get("finish_reason") == "length":
+        raise CutOffError("the answer reached the token limit")
+    return reply
+
+
+def build_chat_models(
+    settings: Settings, retries: int = MAX_RETRIES
+) -> tuple[ChatOpenAI, ChatOpenAI | None]:
+    """The main model and its fallback, unwrapped: agents bind tools to them.
+
+    `retries` is how often the main model is asked again before the fallback.
+    """
+
+    if settings.llm_api_key is None or not settings.llm_base_url:
+        # Without this check the OpenAI client would silently use OPENAI_API_KEY or
+        # its own address, and send a key to the wrong provider.
+        raise ValueError("set LLM_BASE_URL and LLM_API_KEY")
+
+    def chat_model(name: str, max_retries: int) -> ChatOpenAI:
         return ChatOpenAI(
             model=name,
             base_url=settings.llm_base_url,
@@ -42,17 +85,17 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
             temperature=settings.llm_temperature,
             max_tokens=settings.llm_max_tokens,
             timeout=settings.llm_timeout_seconds,
-            max_retries=4,  # with backoff: Albert limits requests per minute
+            max_retries=max_retries,
             use_responses_api=False,
         )
 
-    model = chat_model(settings.llm_model)
     if not settings.llm_fallback_model:
-        return model
-    fallback = chat_model(settings.llm_fallback_model)
-    # LangChain's wrapper has the same `ainvoke` but is not a BaseChatModel
-    # subclass, hence the cast. The agent only ever calls `ainvoke`.
-    return cast(BaseChatModel, model.with_fallbacks([fallback]))
+        return chat_model(settings.llm_model, MAX_RETRIES), None
+    # The second model is the last chance, so it always gets its retries.
+    return (
+        chat_model(settings.llm_model, retries),
+        chat_model(settings.llm_fallback_model, MAX_RETRIES),
+    )
 
 
 async def ask_text(
@@ -64,7 +107,7 @@ async def ask_text(
         reply = await llm.ainvoke(list(messages), **options)
     except RateLimitError as error:  # after the client's own retries and fallback
         raise NoAnswerError("LLM rate limit reached") from error
-    return _without_reasoning(reply.text)
+    return without_reasoning(reply.text)
 
 
 async def ask_structured(
@@ -72,8 +115,8 @@ async def ask_structured(
 ) -> T:
     """Ask for JSON matching `schema`, and retry once with the validation error.
 
-    This replaces `with_structured_output`, which can force a function call: for
-    DeepSeek, Albert only documents `tool_choice="auto"`. Here the schema goes in
+    This replaces `with_structured_output`, which can force a function call:
+    not every server allows that for every model. Here the schema goes in
     `response_format` and in the prompt, so a server that ignores the first still
     gets the second. Each call goes through the fallback model. Give `schema` at
     least one required field, otherwise any JSON object would be accepted.
@@ -117,7 +160,7 @@ def _with_instructions(
     return [SystemMessage(instructions), first, *rest]
 
 
-def _without_reasoning(text: str) -> str:
+def without_reasoning(text: str) -> str:
     # Some servers drop the opening tag, so cut at the last closing one.
     return re.split(r"</think(?:ing)?>", text)[-1].strip()
 

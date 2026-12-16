@@ -8,7 +8,8 @@ The input that is NOT real: the old keywords were one search query of 4 to 10 wo
 written by an LLM. Without a key we cannot replay it, so QUERIES were written by
 hand from the old planner prompt, before looking at any score. The "best case"
 column removes part of that doubt: for each question it keeps the 4 or more words
-of the query that make the old critic reject the fewest papers.
+of the query that make the old critic reject the fewest papers. Questions added
+after the migration have no query here and are left out.
 
 This measures the old critic only, not the old agent: a paper could also be lost
 earlier (never found by the search) or later (the list stopped at 5 papers).
@@ -125,7 +126,7 @@ def load_papers(ids: set[str]) -> dict[str, list[str]]:
 
 
 def main() -> None:
-    questions = [question for question in load_questions() if question.relevant]
+    questions = [q for q in load_questions() if q.relevant and q.id in QUERIES]
     texts = load_papers({i for question in questions for i in question.relevant_ids})
 
     totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
