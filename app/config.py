@@ -26,9 +26,12 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
     llm_max_tokens: int = 8192
     llm_timeout_seconds: float = 120.0
-    # The report is the longest answer, and the model thinks before it writes: with
-    # 8192 tokens it often had none left for the report. More tokens need more time.
-    report_max_tokens: int = 16384
+    # The model thinks before it writes the report, and both share this limit. With
+    # its default effort, thinking often took all of it and no report was written. Low
+    # effort needs about 2000 tokens, so the limit only stops a model that repeats
+    # itself. Empty: the model's default effort.
+    report_reasoning_effort: str | None = "low"
+    report_max_tokens: int = 8192
     report_timeout_seconds: float = 300.0
 
     # Embeddings. The address and the key fall back to those of the LLM when empty.

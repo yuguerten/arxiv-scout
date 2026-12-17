@@ -81,3 +81,4 @@ class Deps:
     indexer: Indexer
     agent_fallback: BaseChatModel | None = None
     report_llm: BaseChatModel | None = None  # writes the report; `llm` when None
+    rank_llm: BaseChatModel | None = None  # scores the papers; `llm` when None

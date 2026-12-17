@@ -67,7 +67,12 @@ async def open_app_graph(settings: Settings) -> AsyncIterator[CompiledStateGraph
                 llm=llm,
                 agent_llm=agent_llm,
                 agent_fallback=agent_fallback,
-                report_llm=build_report_model(settings),
+                report_llm=build_report_model(
+                    settings, settings.report_reasoning_effort
+                ),
+                # Low effort does not help here: the default one ranks as well with
+                # fewer tokens.
+                rank_llm=build_report_model(settings),
                 tools=tools,
                 store=store,
                 indexer=indexer,

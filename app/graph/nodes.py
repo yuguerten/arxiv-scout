@@ -572,8 +572,7 @@ class ResearchNodes:
             ),
             as_data("brief", brief.as_text() if brief else state["refined_question"]),
         ]
-        # The report model: one try, then the second model.
-        llm = self._deps.report_llm or self._deps.llm
+        llm = self._deps.rank_llm or self._deps.llm
         groups = [shown[i : i + RANK_GROUP] for i in range(0, len(shown), RANK_GROUP)]
         rankings = await asyncio.gather(
             *(
