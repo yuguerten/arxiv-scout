@@ -116,7 +116,8 @@ class ResearchState(TypedDict, total=False):
     candidates: dict[str, PaperCandidate]  # every paper a tool returned, by ID
     kept: dict[str, KeptPaper]  # papers the researchers chose, by ID
     passages: dict[str, list[Passage]]  # full-text passages read, by ID
-    new_papers_per_round: list[int]
+    new_papers_per_round: list[int]  # papers the tools returned for the first time
+    new_kept_per_round: list[int]  # papers kept for the first time
     approved: list[PaperCandidate]  # kept papers, ranked, sent to the writer
     report: str
     citations: list[Citation]

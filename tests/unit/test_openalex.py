@@ -243,3 +243,27 @@ async def test_openalex_is_used_again_after_the_reset(requests) -> None:
     await openalex.search("vlm")
 
     assert len(seen) == 1
+
+
+async def test_researchers_search_at_the_same_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    running = most = 0
+
+    async def slow_reply(client, method, url, **kwargs):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        return httpx.Response(
+            200, request=httpx.Request(method, url), json={"results": []}
+        )
+
+    monkeypatch.setattr("app.tools.openalex.request_with_retries", slow_reply)
+    monkeypatch.setattr("app.tools.openalex._INTERVAL", 0.0)
+    openalex = source()
+
+    await asyncio.gather(*(openalex.search(f"q{i}") for i in range(8)))
+
+    assert most == 5

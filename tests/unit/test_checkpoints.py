@@ -73,6 +73,7 @@ FULL_STATE: ResearchState = {
     },
     "passages": {PAPER.arxiv_id: [PASSAGE]},
     "new_papers_per_round": [1],
+    "new_kept_per_round": [1],
     "approved": [PAPER],
     "report": "Report [1]",
     "citations": [

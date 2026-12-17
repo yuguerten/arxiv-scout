@@ -1,3 +1,4 @@
+import asyncio
 from datetime import date
 
 import httpx
@@ -181,3 +182,78 @@ async def test_search_sends_the_period_to_arxiv(monkeypatch) -> None:
 
     assert sent[0].endswith(" AND submittedDate:[199101010000 TO 202212312359]")
     assert "submittedDate" not in sent[1]
+
+
+def entry(arxiv_id: str) -> str:
+    return (
+        f"<entry><id>http://arxiv.org/abs/{arxiv_id}v1</id><title>T {arxiv_id}</title>"
+        "<summary>S</summary><published>2024-01-15T00:00:00Z</published>"
+        "<updated>2024-01-15T00:00:00Z</updated></entry>"
+    )
+
+
+@pytest.fixture
+def lookups(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The IDs of each request sent to arXiv. The first one fails if asked to."""
+
+    sent: list[list[str]] = []
+
+    async def fake_request(client, method, url, **kwargs):
+        ids = kwargs["params"].get("id_list", "").split(",")
+        sent.append(ids)
+        await asyncio.sleep(0.01)
+        status = 500 if "fails" in ids else 200
+        known = "".join(entry(i) for i in ids if i.startswith("24"))
+        return httpx.Response(
+            status,
+            request=httpx.Request(method, url),
+            text=f'<feed xmlns="http://www.w3.org/2005/Atom">{known}</feed>',
+        )
+
+    monkeypatch.setattr("app.tools.arxiv.request_with_retries", fake_request)
+    monkeypatch.setattr("app.tools.arxiv._MIN_INTERVAL_SECONDS", 0.0)
+    return sent
+
+
+async def test_a_paper_already_seen_costs_no_request(lookups) -> None:
+    source = ArxivSource(Settings(_env_file=None))
+
+    await source.get_papers(["2401.00001"])
+    papers = await source.get_papers(["2401.00001v2", "2401.00002"])
+
+    assert lookups == [["2401.00001"], ["2401.00002"]]
+    assert [without_version(p.arxiv_id) for p in papers] == ["2401.00001", "2401.00002"]
+
+
+async def test_lookups_that_wait_together_share_one_request(lookups) -> None:
+    source = ArxivSource(Settings(_env_file=None))
+
+    results = await asyncio.gather(
+        source.search("a search in front of them"),
+        source.get_papers(["2401.00001", "2401.00002"]),
+        source.get_papers(["2401.00002", "2401.00003"]),
+        source.get_papers(["9999.00000"]),
+    )
+
+    assert len(lookups) == 2
+    assert lookups[1] == ["2401.00001", "2401.00002", "2401.00003", "9999.00000"]
+    assert [len(papers) for papers in results[1:]] == [2, 2, 0]
+
+
+async def test_a_failed_lookup_does_not_block_the_next_one(lookups) -> None:
+    source = ArxivSource(Settings(_env_file=None))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await source.get_papers(["fails"])
+
+    assert len(await source.get_papers(["2401.00001"])) == 1
+
+
+async def test_a_cancelled_caller_does_not_cancel_the_others(lookups) -> None:
+    source = ArxivSource(Settings(_env_file=None))
+    first = asyncio.create_task(source.get_papers(["2401.00001"]))
+    second = asyncio.create_task(source.get_papers(["2401.00002"]))
+    await asyncio.sleep(0)
+    first.cancel()
+
+    assert len(await second) == 1

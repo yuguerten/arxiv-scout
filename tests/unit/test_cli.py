@@ -169,6 +169,7 @@ def test_supervise_and_research_summaries():
         "research_log": done,
         "kept": {"2401.1": object()},
         "new_papers_per_round": [12],
+        "new_kept_per_round": [1],
         "warnings": ["Researcher on 'x' failed: TimeoutError"],
     }
     view.node_end("research", values)
@@ -180,7 +181,7 @@ def test_supervise_and_research_summaries():
     assert "R1.1  metrics" in out and "R1.2  detectors" in out
     assert out.count("[R1.2]") == 1
     assert out.count("finished") == 2
-    assert "1 papers kept in total, 12 new papers seen" in out
+    assert "1 papers kept in total (1 new), 12 new papers seen" in out
     assert out.count("failed: TimeoutError") == 1
     assert "research complete" in out
 

@@ -34,3 +34,38 @@ async def test_retries_a_temporary_failure(monkeypatch, retry_after: str) -> Non
         response = await request_with_retries(client, "GET", "https://example.test")
 
     assert response.status_code == 200
+
+
+async def test_pacer_runs_several_requests_at_once_up_to_its_limit() -> None:
+    pacer = RequestPacer(0.0, parallel=2)
+    running = most = 0
+
+    async def request() -> None:
+        nonlocal running, most
+        async with pacer:
+            running += 1
+            most = max(most, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+
+    await asyncio.gather(*(request() for _ in range(6)))
+
+    assert most == 2
+
+
+async def test_pacer_frees_its_slot_when_a_waiting_request_is_cancelled() -> None:
+    pacer = RequestPacer(30.0)
+    async with pacer:
+        pass
+
+    async def request() -> None:
+        async with pacer:
+            pass
+
+    waiting = asyncio.create_task(request())
+    await asyncio.sleep(0.01)
+    waiting.cancel()
+    await asyncio.gather(waiting, return_exceptions=True)
+
+    pacer._min_interval = 0.0
+    await asyncio.wait_for(request(), 1)

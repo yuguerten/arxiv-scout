@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 
 import httpx
@@ -48,6 +49,7 @@ _STOPWORDS = {
 }
 
 _MIN_INTERVAL_SECONDS = 3.5  # arXiv asks for one request every three seconds
+_MAX_IDS = 100  # papers asked for by ID in one request
 _MAX_TITLE_RESULTS = 100  # a short title also matches many other papers
 _MAX_ABSTRACT_CHARS = 2000  # arXiv allows 1920: the end often holds the results
 
@@ -200,16 +202,27 @@ def parse_arxiv_feed(xml_payload: str) -> list[PaperCandidate]:
     return papers
 
 
+class _IdBatch:
+    """Paper IDs that wait for the same request."""
+
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+        self.request: asyncio.Task[None] | None = None
+
+
 class ArxivSource:
     """`PaperSource` backed by the arXiv API. One instance per process.
 
     It runs exactly the query it receives: choosing queries, and not repeating
-    them, is the job of the graph.
+    them, is the job of the graph. Papers it has seen are remembered, so asking for
+    one by ID again costs no request.
     """
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._pacer = RequestPacer(_MIN_INTERVAL_SECONDS)
+        self._seen: dict[str, PaperCandidate] = {}
+        self._next_batch: _IdBatch | None = None
 
     async def search(
         self,
@@ -234,13 +247,36 @@ class ArxivSource:
         return [paper for paper in papers if _has_title(paper, wanted)]
 
     async def get_papers(self, arxiv_ids: Sequence[str]) -> list[PaperCandidate]:
-        """The papers with these IDs, in one request. Unknown IDs are skipped."""
+        """The papers with these IDs. Unknown IDs are skipped.
+
+        Calls that wait for their turn at the same time share one request.
+        """
 
         ids = list(dict.fromkeys(without_version(i) for i in arxiv_ids if i.strip()))
-        if not ids:
-            return []
-        params = {"id_list": ",".join(ids), "max_results": len(ids)}
-        return await self._get(params)
+        missing = [i for i in ids if i not in self._seen]
+        if missing:
+            batch = self._next_batch
+            if batch is None or len(batch.ids) + len(missing) > _MAX_IDS:
+                batch = self._next_batch = _IdBatch()
+            batch.ids.update(missing)
+            if batch.request is None:
+                batch.request = asyncio.create_task(self._request_ids(batch))
+            # One cancelled caller must not cancel the request of the others.
+            await asyncio.shield(batch.request)
+        return [self._seen[i] for i in ids if i in self._seen]
+
+    async def _request_ids(self, batch: _IdBatch) -> None:
+        def params() -> dict:
+            if self._next_batch is batch:  # its turn came: later calls wait again
+                self._next_batch = None
+            ids = sorted(batch.ids)
+            return {"id_list": ",".join(ids), "max_results": len(ids)}
+
+        try:
+            await self._get(params)
+        finally:
+            if self._next_batch is batch:  # failed before its turn: start a new one
+                self._next_batch = None
 
     async def _fetch(self, search_query: str, max_results: int) -> list[PaperCandidate]:
         params = {
@@ -250,15 +286,17 @@ class ArxivSource:
             "sortBy": "relevance",
             "sortOrder": "descending",
         }
-        return await self._get(params)
+        return await self._get(lambda: params)
 
-    async def _get(self, params: dict) -> list[PaperCandidate]:
+    async def _get(self, params: Callable[[], dict]) -> list[PaperCandidate]:
+        """`params` is called when the request starts, after the wait."""
+
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
         headers = {"User-Agent": "agentic-literature-researcher/0.1"}
         async with self._pacer:
             async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
                 response = await request_with_retries(
-                    client, "GET", self._settings.arxiv_api_url, params=params
+                    client, "GET", self._settings.arxiv_api_url, params=params()
                 )
                 response.raise_for_status()
 
@@ -268,4 +306,5 @@ class ArxivSource:
         ]
         if self._settings.enforce_recent_filter:
             papers = recent_papers(papers, date.today(), self._settings.recent_days)
+        self._seen.update({without_version(p.arxiv_id): p for p in papers})
         return papers

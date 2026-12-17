@@ -157,6 +157,7 @@ class ResearchNodes:
             "kept": {},
             "passages": {},
             "new_papers_per_round": [],
+            "new_kept_per_round": [],
             "approved": [],
             "report": "",
             "citations": [],
@@ -360,6 +361,9 @@ class ResearchNodes:
         brief = state["brief"]
         if brief is None or state["round"] >= settings.max_supervisor_rounds:
             return {"pending": [], "supervisor_done": True}
+        if self._nothing_new(state):
+            logger.info("Research stopped early: the last round kept almost nothing")
+            return {"pending": [], "supervisor_done": True}
         system = prompts.SUPERVISOR.format(
             max_parallel=settings.max_parallel_researchers,
             round=state["round"] + 1,
@@ -427,6 +431,20 @@ class ResearchNodes:
             "warnings": state["warnings"],
         }
 
+    def _nothing_new(self, state: ResearchState) -> bool:
+        """The last round kept almost no new paper, and there are enough for a report.
+
+        With too few papers the supervisor still gets its other rounds: a first round
+        can miss only because it used the wrong words.
+        """
+
+        per_round = state["new_kept_per_round"]
+        return (
+            bool(per_round)
+            and per_round[-1] < self._settings.min_new_kept_papers
+            and len(state["kept"]) >= self._settings.max_papers
+        )
+
     def after_supervise(self, state: ResearchState) -> str:
         return "write" if state["supervisor_done"] else "research"
 
@@ -485,6 +503,10 @@ class ResearchNodes:
             "kept": kept,
             "passages": passages,
             "new_papers_per_round": [*state["new_papers_per_round"], new_papers],
+            "new_kept_per_round": [
+                *state["new_kept_per_round"],
+                len(kept) - len(state["kept"]),
+            ],
             "warnings": _warn(state, *problems),
         }
 

@@ -364,10 +364,11 @@ class View:
             self.console.print(Padding(table, (0, 0, 0, 2)))
         kept = values.get("kept", {})
         new_papers = (values.get("new_papers_per_round") or [0])[-1]
+        new_kept = (values.get("new_kept_per_round") or [0])[-1]
         self.line(
             Text(
-                f"→ {len(kept)} papers kept in total, {new_papers} new papers seen "
-                "this round",
+                f"→ {len(kept)} papers kept in total ({new_kept} new), "
+                f"{new_papers} new papers seen this round",
                 "green",
             )
         )

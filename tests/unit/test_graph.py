@@ -302,6 +302,47 @@ async def test_max_supervisor_rounds_stops_the_loop() -> None:
     assert result["status"] == "complete"
 
 
+def repeat_round(**changes: Any) -> Any:
+    """Round 2 keeps the same paper as round 1, and the supervisor wants round 3."""
+
+    again = {
+        "s1": [search("q1"), keep(A), finish("A.")],
+        "s2": [search("q1"), keep(A), finish("A again.")],
+        "s3": [search("q2"), keep(B), finish("B.")],
+    }
+    llm = script(
+        supervisor=[conduct("s1"), conduct("s2"), conduct("s3"), complete()],
+        researcher=by_topic(again),
+        write=["A works [1]."],
+    )
+    return llm, run(llm, config=settings(**({"max_papers": 1} | changes)))
+
+
+async def test_research_stops_when_a_round_keeps_nothing_new() -> None:
+    llm, running = repeat_round(min_new_kept_papers=1)
+    result, _ = await running
+
+    assert result["new_kept_per_round"] == [1, 0]
+    assert [t.topic for t in result["research_log"]] == ["s1", "s2"]
+    # The supervisor is not even asked again.
+    assert len([name for name, _ in llm.calls if name == SUPERVISOR]) == 2
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"min_new_kept_papers": 1, "max_papers": 2},  # too few papers for a report
+        {"min_new_kept_papers": 0},  # rule off
+    ],
+)
+async def test_research_goes_on_after_a_poor_round(changes: dict[str, int]) -> None:
+    _, running = repeat_round(**changes)
+    result, _ = await running
+
+    assert [t.topic for t in result["research_log"]] == ["s1", "s2", "s3"]
+    assert set(result["kept"]) == {A, B}
+
+
 async def test_supervisor_cannot_start_more_researchers_than_allowed() -> None:
     llm = script(supervisor=[conduct("s1", "s2", "s3"), complete()])
 

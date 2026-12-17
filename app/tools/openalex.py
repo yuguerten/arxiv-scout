@@ -23,7 +23,8 @@ from app.tools.http import RequestPacer, request_with_retries, retry_after_secon
 
 logger = logging.getLogger(__name__)
 
-_INTERVAL = 0.15  # OpenAlex allows 10 requests a second
+_INTERVAL = 0.15  # well under the requests a second that OpenAlex allows
+_PARALLEL = 5  # researchers work side by side: one slow reply must not block them
 _MAX_ABSTRACT_CHARS = 2000
 _LONG_WAIT_SECONDS = 60.0  # a longer wait means a spent budget, not a busy second
 _FIELDS = (
@@ -53,7 +54,7 @@ class OpenAlexSource:
         self._url = settings.openalex_api_url.rstrip("/")
         key = settings.openalex_api_key
         self._key = key.get_secret_value() if key else None
-        self._pacer = RequestPacer(_INTERVAL)
+        self._pacer = RequestPacer(_INTERVAL, parallel=_PARALLEL)
         self._spent_until: datetime | None = None
 
     async def search(

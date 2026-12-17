@@ -59,7 +59,8 @@ the brief.
 
 - The **supervisor** reads the brief, the summaries of finished research and the papers
   kept so far. It has two tools: `ConductResearch` gives a topic and instructions to a
-  researcher, and `ResearchComplete` stops the research. It runs at most 3 rounds.
+  researcher, and `ResearchComplete` stops the research. It runs at most 3 rounds. Code
+  stops it earlier when a round keeps fewer than 2 new papers and at least 5 are kept.
 - Each **researcher** is a LangChain agent (`create_agent`) with the paper tools and two
   tools of its own: `keep_paper` (ID, relevance, reason, evidence) and `finish` (a
   summary of what it found and what it could not find). Up to 3 researchers run at once.
@@ -158,9 +159,11 @@ For a client with a JSON configuration, such as Claude Desktop:
 ### Sources, library and traces
 
 - **arXiv** gives keyword search, titles and PDFs. It needs no key. The server sends at
-  most one request every 3.5 seconds, as arXiv asks.
+  most one request every 3.5 seconds, as arXiv asks. It remembers the papers it has seen,
+  and lookups by ID that wait at the same time share one request.
 - **OpenAlex** gives relevance-ranked search, citation counts, citing papers and
-  references. Only works with an arXiv version become candidates. `OPENALEX_API_KEY` is
+  references, with up to 5 requests at the same time. Only works with an arXiv version
+  become candidates. `OPENALEX_API_KEY` is
   optional. Without a key you share a small daily budget with every other user without
   a key. A free key from [openalex.org/settings/api](https://openalex.org/settings/api)
   gives you a budget of your own.

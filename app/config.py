@@ -79,6 +79,9 @@ class Settings(BaseSettings):
 
     # Research agents
     max_supervisor_rounds: int = 3
+    # A round that keeps fewer new papers than this is the last one, once `max_papers`
+    # are kept. 0 turns the rule off.
+    min_new_kept_papers: int = 2
     max_parallel_researchers: int = 3
     researcher_max_tool_calls: int = 30
     researcher_max_reads: int = 6  # read_paper is slow: full text into Weaviate

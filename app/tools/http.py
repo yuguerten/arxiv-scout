@@ -9,29 +9,31 @@ import httpx
 
 
 class RequestPacer:
-    """Let one request through at a time, with a minimum delay between starts.
+    """Keep a minimum delay between request starts, and limit how many run at once.
 
     Usage: `async with pacer: ...`. Create one per API and per process.
     """
 
-    def __init__(self, min_interval: float) -> None:
+    def __init__(self, min_interval: float, parallel: int = 1) -> None:
         self._min_interval = min_interval
-        self._lock = asyncio.Lock()
+        self._slots = asyncio.Semaphore(parallel)
+        self._starting = asyncio.Lock()
         self._last_start: float | None = None
 
     async def __aenter__(self) -> None:
-        await self._lock.acquire()
+        await self._slots.acquire()
         try:
-            if self._last_start is not None:
-                elapsed = time.monotonic() - self._last_start
-                await asyncio.sleep(max(self._min_interval - elapsed, 0.0))
+            async with self._starting:
+                if self._last_start is not None:
+                    elapsed = time.monotonic() - self._last_start
+                    await asyncio.sleep(max(self._min_interval - elapsed, 0.0))
+                self._last_start = time.monotonic()
         except BaseException:  # cancelled while waiting: let the next one in
-            self._lock.release()
+            self._slots.release()
             raise
-        self._last_start = time.monotonic()
 
     async def __aexit__(self, *exc_info: object) -> None:
-        self._lock.release()
+        self._slots.release()
 
 
 def retry_after_seconds(response: httpx.Response) -> float | None:
