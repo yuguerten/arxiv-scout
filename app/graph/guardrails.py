@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from app.graph import prompts
 from app.graph.citations import (
+    UNKNOWN_SOURCE,
     cited_numbers,
     cited_sentences,
     find_quotes,
@@ -85,7 +86,7 @@ class Verdicts(BaseModel):
 
 
 class NumbersGuardrail(AgentMiddleware):
-    """Every [n] must be a paper of the list. The writer gets one repair."""
+    """Every claim cites papers of the list by number. The writer gets one repair."""
 
     state_schema = ReportState
 
@@ -115,6 +116,8 @@ class NumbersGuardrail(AgentMiddleware):
             return "there is no citation"
         if cited - self.valid:
             return f"unknown numbers {sorted(cited - self.valid)}"
+        if UNKNOWN_SOURCE.search(self.draft):
+            return "some claims have [?] instead of the number of a paper"
         return None
 
 

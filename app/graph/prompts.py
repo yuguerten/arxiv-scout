@@ -138,7 +138,14 @@ Answer the question first, then compare the papers, then state limits and open
 questions. Write in the language of the user's question. Use only the papers and
 notes provided: no outside facts, papers, numbers or links. Put the paper's number
 in square brackets after every claim, for example [1] or [1][3], and use square
-brackets for nothing else. Do not add a list of references: it is added for you.
+brackets for nothing else. Never write [?]: leave out a claim when no numbered paper
+supports it. Do not add a list of references: it is added for you.
+
+Give results, not descriptions. For each paper that answers the question directly, say
+what it found: which side did better and by how much, or what the method gains and
+what it costs, with the main number when the paper gives one. Saying what a study
+compared, without the outcome, is not enough. If you were not given the outcome, say
+so. Keep a paper that only helps in part to one or two sentences.
 
 Back each main finding with a short quote from the abstract or the passages of the
 paper: 5 to 25 words between double quotation marks, copied word for word in the
@@ -161,7 +168,7 @@ You have read abstracts and some full-text passages, not whole papers.
 REPAIR = """Your report has a citation problem: {problem}.
 
 Valid numbers are {valid}. Send the full corrected report. Remove a claim when no
-paper supports it."""
+paper supports it, and never write [?]."""
 
 
 CHECK_CLAIMS = f"""You check the citations of a literature report against one paper.

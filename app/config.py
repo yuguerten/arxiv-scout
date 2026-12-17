@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     llm_temperature: float = 0.0
     llm_max_tokens: int = 8192
     llm_timeout_seconds: float = 120.0
+    # The report is the longest answer, and the model thinks before it writes: with
+    # 8192 tokens it often had none left for the report. More tokens need more time.
+    report_max_tokens: int = 16384
+    report_timeout_seconds: float = 300.0
 
     # Embeddings. The address and the key fall back to those of the LLM when empty.
     embedding_base_url: str | None = None

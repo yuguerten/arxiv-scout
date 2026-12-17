@@ -11,6 +11,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
+from app.graph.nodes import NO_REPORT
 from app.graph.state import (
     Citation,
     Clarification,
@@ -180,6 +181,8 @@ def test_rules_accept_a_good_run() -> None:
         ),
         ({}, {"candidate_ids": []}, "Papers were returned by a tool"),
         ({}, {"citation_problems": ["[3] has no paper"]}, "Citation numbers"),
+        ({}, {"warnings": [NO_REPORT]}, "Has a written report"),
+        ({}, {"report": "This is the answer of the paper [?]."}, "No [?]"),
         ({}, {"report": "It is in the paper 2405.12345."}, "No paper ID outside"),
         ({"cite": ["1"]}, {"cited_ids": []}, "Cites the papers"),
         ({"language": "fr"}, {"report": "This is the answer."}, "Answers in the"),
@@ -584,7 +587,7 @@ async def test_runner_records_the_research_work() -> None:
     assert summary.median_tool_calls == 7
     page = to_markdown([question], [run], summary)
     assert "tool calls per run: median 7, most 7" in page
-    assert "| a | incomplete | - | 6 of 6 | 1 of 1 | 7 |" in page
+    assert "| a | incomplete | - | 8 of 8 | 1 of 1 | 7 |" in page
 
 
 async def test_scope_only_stops_at_the_brief() -> None:

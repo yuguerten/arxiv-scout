@@ -401,6 +401,15 @@ async def test_report_without_citation_is_replaced_by_the_paper_list() -> None:
 
     assert result["report"].startswith("Papers found for this question")
     assert [c.number for c in result["citations"]] == [1, 2]
+    assert result["status"] == "incomplete"
+
+
+async def test_claim_without_a_source_is_repaired_then_reported() -> None:
+    fixed, _ = await run(script(write=["A works [1]. B works [?].", "A works [1]."]))
+    stuck, _ = await run(script(write=["A works [1]. B works [?]."] * 2))
+
+    assert "[?]" not in fixed["report"] and fixed["warnings"] == []
+    assert "1 claim(s) have no source, marked [?]" in stuck["warnings"]
 
 
 async def test_tool_errors_in_scouting_become_warnings() -> None:

@@ -9,6 +9,8 @@ import re
 from collections.abc import Callable
 
 from app.config import Settings
+from app.graph.citations import UNKNOWN_SOURCE
+from app.graph.nodes import NO_REPORT
 from evals.questions import Question, base_id
 from evals.runs import Run, is_correct_refusal
 
@@ -69,6 +71,14 @@ def citations_are_valid(question: Question, run: Run) -> bool | None:
     return not run.citation_problems
 
 
+def has_a_written_report(question: Question, run: Run) -> bool | None:
+    return NO_REPORT not in run.warnings
+
+
+def every_source_is_a_number(question: Question, run: Run) -> bool | None:
+    return not UNKNOWN_SOURCE.search(body(run.report))
+
+
 def no_uncited_paper_id(question: Question, run: Run) -> bool | None:
     """An arXiv ID in the text that is not in the references cannot be trusted."""
     if not run.final_papers:
@@ -119,7 +129,9 @@ SCOPE_CHECKS: dict[str, Check] = {
 REPORT_CHECKS: dict[str, Check] = {
     "Papers are inside the period": papers_are_in_the_period,
     "Papers were returned by a tool": papers_come_from_tools,
+    "Has a written report, not only a list of papers": has_a_written_report,
     "Citation numbers are valid": citations_are_valid,
+    "No [?] instead of a source": every_source_is_a_number,
     "No paper ID outside the references": no_uncited_paper_id,
     "Cites the papers the user named": cites_the_named_papers,
     "Answers in the user's language": answers_in_the_users_language,

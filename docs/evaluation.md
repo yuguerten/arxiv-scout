@@ -54,8 +54,8 @@ brief gets "OK", which does not use up an answer.
 
 ## How a report is graded
 
-**Rules, by code.** `evals/checks.py` has 12 rules, such as "papers are inside the
-period" or "refuses when there is no answer". Eleven need no LLM, so the same run
+**Rules, by code.** `evals/checks.py` has 14 rules, such as "papers are inside the
+period" or "refuses when there is no answer". Thirteen need no LLM, so the same run
 always gets the same result. The last one, "says nothing we know is wrong", uses the
 judge.
 

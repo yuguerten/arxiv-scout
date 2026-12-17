@@ -137,6 +137,20 @@ async def test_real_client_asks_for_json_without_tools_and_falls_back() -> None:
         assert "tools" not in request and "tool_choice" not in request
 
 
+async def test_report_gets_more_room_than_the_other_answers() -> None:
+    requests: list[dict] = []
+    async with chat_server(requests) as url:
+        settings = Settings(
+            _env_file=None, llm_base_url=url, llm_api_key="test", llm_model="backup"
+        )
+        settings = settings.model_copy(update={"llm_fallback_model": None})
+        for model in (build_chat_model(settings), build_report_model(settings)):
+            await model.ainvoke(MESSAGES)
+
+    sent = [r.get("max_tokens") or r.get("max_completion_tokens") for r in requests]
+    assert sent == [settings.llm_max_tokens, settings.report_max_tokens]
+
+
 @pytest.mark.parametrize("failure", ["timeout", "cut off"])
 async def test_report_switches_model_after_one_failed_try(failure: str) -> None:
     models: list[str] = []
@@ -170,7 +184,7 @@ async def test_report_switches_model_after_one_failed_try(failure: str) -> None:
             llm_api_key="test",
             llm_model="main",
             llm_fallback_model="backup",
-            llm_timeout_seconds=0.2,
+            report_timeout_seconds=0.2,
         )
         text = await ask_text(build_report_model(settings), MESSAGES)
 

@@ -246,7 +246,7 @@ uv run python -m evals.run --quick
 
 Tests need no network. The evaluation calls the real LLM, arXiv and OpenAlex, and the
 Codex command line to grade the reports (`--judge api` uses your LLM API instead). It has 48
-questions from 7 fields, with 138 facts that good reports contain, and 12 rules that the
+questions from 7 fields, with 138 facts that good reports contain, and 14 rules that the
 agent must respect. The agent never sees the questions.
 [docs/evaluation.md](docs/evaluation.md) explains the questions and the scores.
 

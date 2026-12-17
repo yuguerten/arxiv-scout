@@ -47,10 +47,17 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
 def build_report_model(settings: Settings) -> BaseChatModel:
     """The main model gets one try at the report, then the second model writes it.
 
-    A slow report used to take 5 timeouts of 2 minutes before the second model was
-    asked. A report cut off by the token limit counts as a failed try too.
+    A slow report used to take 5 timeouts before the second model was asked. A report
+    cut off by the token limit counts as a failed try too. The report has its own
+    limits, because it needs more room and more time than the other answers.
     """
 
+    settings = settings.model_copy(
+        update={
+            "llm_max_tokens": settings.report_max_tokens,
+            "llm_timeout_seconds": settings.report_timeout_seconds,
+        }
+    )
     model, fallback = build_chat_models(settings, retries=0)
     if fallback is None:
         return model
