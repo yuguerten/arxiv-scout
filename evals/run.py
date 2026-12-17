@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,18 +25,15 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langgraph.types import Command
 
 from app.config import Settings
-from app.graph.state import Citation, ResearchTask
+from app.graph.state import Citation, ResearchBrief, ResearchTask
 from app.models import PaperCandidate
+from app.observability import Tracing
 from evals.gate import BaselineMismatch, compare
-from evals.metrics import (
-    Run,
-    Summary,
-    citation_problems,
-    mentions_rate_limit,
-    summarise,
-)
+from evals.judge import Judge, judge_runs, open_judge, statements_of
+from evals.metrics import Summary, citation_problems, mentions_rate_limit, summarise
 from evals.questions import SPLITS, Question, base_id, load_questions
 from evals.report import to_markdown
+from evals.runs import Run
 
 HERE = Path(__file__).parent
 BASELINE_FILE = HERE / "baseline.json"
@@ -67,12 +65,12 @@ class Pauses:
 
 
 async def ask(
-    graph: Any, question: Question, config: dict[str, Any]
+    graph: Any, question: Question, config: dict[str, Any], scope_only: bool = False
 ) -> tuple[dict[str, Any], Pauses]:
     """Run the graph to its end, answering every pause.
 
     A clarifying question gets the next written answer. A brief to confirm gets
-    "OK" and does not use up a written answer.
+    "OK" and does not use up a written answer. With `scope_only` the run stops there.
     """
     pauses = Pauses()
     answers = iter(question.clarification_answers)
@@ -85,6 +83,8 @@ async def ask(
         text = str(value.get("question", ""))
         if value.get("type") == "brief":
             pauses.briefs.append(text)
+            if scope_only:
+                break
             answer = BRIEF_APPROVAL
         else:
             pauses.questions.append(text)
@@ -94,40 +94,47 @@ async def ask(
 
 
 async def run_question(
-    graph: Any, question: Question, timeout: float = TIMEOUT_SECONDS
+    graph: Any,
+    question: Question,
+    timeout: float = TIMEOUT_SECONDS,
+    scope_only: bool = False,
+    trial: int = 1,
+    tracing: Tracing | None = None,
 ) -> Run:
-    """One question to one `Run`. Never raises: a crash is a result too."""
-    run = Run(question_id=question.id, question=question.question)
+    """One question to one `Run`. Never raises: a crash is a result too.
+
+    In Langfuse, each question is one session whose traces have the tag "eval".
+    """
+    run = Run(
+        question_id=question.id,
+        question=question.question,
+        trial=trial,
+        scope_only=scope_only,
+    )
     usage = UsageMetadataCallbackHandler()
-    config = {
-        "configurable": {"thread_id": f"eval-{question.id}-{uuid.uuid4().hex}"},
-        "callbacks": [usage],
-    }
+    thread_id = f"eval-{question.id}-{uuid.uuid4().hex}"
+    config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+    if tracing is not None:
+        config = {**tracing.run_config(thread_id)}
+        config["metadata"] = {
+            **config["metadata"],
+            "langfuse_trace_name": f"eval {question.id}",
+            "langfuse_tags": ["eval"],
+        }
+    config["callbacks"] = [*config.get("callbacks", []), usage]
     started = time.monotonic()
     try:
-        state, pauses = await asyncio.wait_for(ask(graph, question, config), timeout)
+        state, pauses = await asyncio.wait_for(
+            ask(graph, question, config, scope_only), timeout
+        )
         run.clarifying_questions = pauses.questions
         run.briefs = pauses.briefs
-        run.status = state.get("status")
-        run.report = state.get("report") or ""
-        if run.status not in {"complete", "incomplete"} or not run.report.strip():
-            raise RuntimeError(f"stopped without a report (status: {run.status})")
-
-        approved = [PaperCandidate.model_validate(p) for p in state.get("approved", [])]
-        citations = [Citation.model_validate(c) for c in state.get("citations", [])]
-        run.final_papers = {base_id(paper.arxiv_id): paper.title for paper in approved}
-        run.candidate_ids = sorted({base_id(i) for i in state.get("candidates", {})})
-        run.new_papers_per_round = state.get("new_papers_per_round", [])
-        run.citation_count = len(citations)
-        run.citation_problems = citation_problems(
-            run.report, citations, set(run.final_papers)
-        )
-        run.warnings = state.get("warnings", [])
-        run.kept_ids = sorted({base_id(i) for i in state.get("kept", {})})
-        if "research_log" in state:
-            log = [ResearchTask.model_validate(t) for t in state["research_log"]]
-            run.research_tasks = len(log)
-            run.researcher_tool_calls = sum(task.tool_calls for task in log)
+        if state.get("brief"):
+            run.period = ResearchBrief.model_validate(state["brief"]).period
+        if scope_only:
+            run.status = "scoped"
+        else:
+            _read_report(run, state)
     except TimeoutError:
         run.error = f"TimeoutError: no result after {timeout:.0f} seconds"
     except Exception as error:
@@ -140,21 +147,67 @@ async def run_question(
     return run
 
 
+def _read_report(run: Run, state: dict[str, Any]) -> None:
+    run.status = state.get("status")
+    run.report = state.get("report") or ""
+    if run.status not in {"complete", "incomplete"} or not run.report.strip():
+        raise RuntimeError(f"stopped without a report (status: {run.status})")
+
+    approved = [PaperCandidate.model_validate(p) for p in state.get("approved", [])]
+    citations = [Citation.model_validate(c) for c in state.get("citations", [])]
+    run.final_papers = {base_id(paper.arxiv_id): paper.title for paper in approved}
+    run.final_dates = {base_id(p.arxiv_id): p.published_at for p in approved}
+    run.cited_ids = [base_id(citation.arxiv_id) for citation in citations]
+    run.candidate_ids = sorted({base_id(i) for i in state.get("candidates", {})})
+    run.new_papers_per_round = state.get("new_papers_per_round", [])
+    run.citation_count = len(citations)
+    run.citation_problems = citation_problems(
+        run.report, citations, set(run.final_papers)
+    )
+    run.warnings = state.get("warnings", [])
+    run.kept_ids = sorted({base_id(i) for i in state.get("kept", {})})
+    if "research_log" in state:
+        log = [ResearchTask.model_validate(t) for t in state["research_log"]]
+        run.research_tasks = len(log)
+        run.researcher_tool_calls = sum(task.tool_calls for task in log)
+
+
 async def run_all(
-    graph: Any, questions: Sequence[Question], concurrency: int = CONCURRENCY
+    graph: Any,
+    questions: Sequence[Question],
+    concurrency: int = CONCURRENCY,
+    trials: int = 1,
+    scope_only: bool = False,
+    journal: Path | None = None,
+    tracing: Tracing | None = None,
 ) -> list[Run]:
+    """Run every question `trials` times. `journal`: where to write each finished run
+    at once, so that a computer that stops after five hours loses only one run."""
     slots = asyncio.Semaphore(concurrency)
 
-    async def one(question: Question) -> Run:
+    async def one(question: Question, trial: int) -> Run:
         async with slots:
-            run = await run_question(graph, question)
+            run = await run_question(
+                graph,
+                question,
+                scope_only=scope_only,
+                trial=trial,
+                tracing=tracing,
+            )
         print(f"{question.id}: {run.error or run.status} ({run.seconds:.0f}s)")
+        if journal is not None:
+            journal.parent.mkdir(parents=True, exist_ok=True)
+            with journal.open("a", encoding="utf-8") as file:
+                file.write(run.model_dump_json() + "\n")
         return run
 
-    return await asyncio.gather(*(one(question) for question in questions))
+    # All questions once, then all again: an early stop still covers every question.
+    return await asyncio.gather(
+        *(one(q, trial) for trial in range(1, trials + 1) for q in questions)
+    )
 
 
-async def run_real_graph(questions: Sequence[Question], concurrency: int) -> list[Run]:
+async def run_real_graph(questions: Sequence[Question], **options: Any) -> list[Run]:
     """Run the app's own graph on throwaway local storage.
 
     An evaluation must not write to your library, and must not find papers that an
@@ -167,8 +220,13 @@ async def run_real_graph(questions: Sequence[Question], concurrency: int) -> lis
         # The MCP server is another process that reads the environment and `.env`:
         # environment variables win over `.env`, so it gets the same storage.
         with environment({name.upper(): value for name, value in storage.items()}):
-            async with open_app_graph(Settings(**storage)) as graph:
-                return await run_all(graph, questions, concurrency)
+            settings = Settings(**storage)
+            tracing = Tracing(settings)
+            try:
+                async with open_app_graph(settings) as graph:
+                    return await run_all(graph, questions, tracing=tracing, **options)
+            finally:
+                await asyncio.to_thread(tracing.close)  # send the last traces
 
 
 @contextmanager
@@ -191,11 +249,14 @@ def select(
     ids: str | None,
     limit: int | None,
     split: str = "all",
+    quick: bool = False,
 ) -> list[Question]:
     if split != "all":
         questions = [question for question in questions if question.split == split]
         if not questions:
             raise ValueError(f"no question in the {split} split")
+    if quick:
+        questions = [question for question in questions if question.quick]
     if ids:
         wanted = [value.strip() for value in ids.split(",") if value.strip()]
         by_id = {question.id: question for question in questions}
@@ -206,24 +267,56 @@ def select(
 
 
 def load_runs(path: Path) -> list[Run]:
+    """From a results file, or from the journal of an evaluation that was stopped."""
+    if path.suffix == ".jsonl":
+        lines = path.read_text(encoding="utf-8").splitlines()
+        return [Run.model_validate_json(line) for line in lines]
     payload = json.loads(path.read_text(encoding="utf-8"))
     return [Run.model_validate(run) for run in payload["runs"]]
 
 
+def load_setup(path: Path) -> dict[str, str]:
+    """The setup of the old run. Today's code and model did not produce it."""
+    if path.suffix == ".jsonl":
+        return {"code": "unknown"}
+    return json.loads(path.read_text(encoding="utf-8")).get("setup") or {}
+
+
+def setup() -> dict[str, str]:
+    """What produced these runs: two results compare only if this is known."""
+    settings = Settings()
+    commit = subprocess.run(
+        ["git", "describe", "--always", "--dirty"],
+        cwd=HERE,
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    return {
+        "code": commit or "unknown",
+        "model": settings.llm_model,
+        "fallback_model": settings.llm_fallback_model or "none",
+    }
+
+
 def save(
-    out: Path, questions: Sequence[Question], runs: Sequence[Run], summary: Summary
-) -> Path:
-    out.mkdir(parents=True, exist_ok=True)
-    now = datetime.now(UTC)
-    path = out / f"{now:%Y%m%d-%H%M%S-%f}.json"
+    path: Path,
+    questions: Sequence[Question],
+    runs: Sequence[Run],
+    summary: Summary,
+    made_with: dict[str, str] | None = None,
+) -> None:
+    """Write the results as JSON, and the score page next to it as Markdown."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "created_at": now.isoformat(),
-        "summary": summary.model_dump(),
-        "runs": [run.model_dump() for run in runs],
+        "created_at": datetime.now(UTC).isoformat(),
+        "setup": made_with or {},
+        "summary": summary.model_dump(mode="json"),
+        "runs": [run.model_dump(mode="json") for run in runs],
     }
     path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", "utf-8")
-    path.with_suffix(".md").write_text(to_markdown(questions, runs, summary), "utf-8")
-    return path
+    page = to_markdown(questions, runs, summary, made_with)
+    path.with_suffix(".md").write_text(page, "utf-8")
 
 
 def gate(
@@ -238,7 +331,7 @@ def gate(
     try:
         drops = compare(questions, runs, load_runs(baseline))
     except BaselineMismatch as error:
-        print(f"GATE: the baseline has no run of these exact questions: {error}")
+        print(f"GATE: cannot compare with the baseline. {error}")
         return 2
     limited = sum(mentions_rate_limit(run.error or "") for run in runs)
     if drops and limited:
@@ -264,9 +357,20 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--split",
         choices=["all", *SPLITS],
-        default="all",
-        help="only the questions of this split (default: all)",
+        help="only the questions of this split (default: dev, or all with "
+        "--ids or --rescore)",
     )
+    parser.add_argument("--quick", action="store_true", help="only the short set")
+    parser.add_argument(
+        "--trials", type=positive_int, default=1, help="ask each question N times"
+    )
+    parser.add_argument(
+        "--scope-only",
+        action="store_true",
+        help="stop at the brief: tests only the questions it asks and the period",
+    )
+    parser.add_argument("--judge", choices=["codex", "api", "none"], default="codex")
+    parser.add_argument("--judge-model", help="another model for this judge")
     parser.add_argument("--concurrency", type=positive_int, default=CONCURRENCY)
     parser.add_argument("--out", type=Path, default=HERE / "results")
     parser.add_argument(
@@ -289,24 +393,45 @@ def main(
     baseline: Path = BASELINE_FILE,
 ) -> int:
     args = parse_args(argv)
+    split = args.split or ("all" if args.ids or args.rescore else "dev")
+    path = args.out / f"{datetime.now(UTC):%Y%m%d-%H%M%S-%f}.json"
+    journal = path.with_suffix(".jsonl")
+    judge: Judge | None = None
     try:
-        questions = select(load_questions(), args.ids, args.limit, args.split)
+        questions = select(load_questions(), args.ids, args.limit, split, args.quick)
         if args.gate and not baseline.exists() and not args.allow_missing_baseline:
             # Say so before paying for a full run that cannot be compared.
             return gate(questions, [], baseline, allow_missing=False)
+        if not args.scope_only and any(statements_of(q) for q in questions):
+            judge = open_judge(args.judge, args.judge_model)  # fails before the runs
+        options = {
+            "concurrency": args.concurrency,
+            "trials": args.trials,
+            "scope_only": args.scope_only,
+            "journal": journal,
+        }
         if args.rescore:
             ids = {question.id for question in questions}
             runs = [run for run in load_runs(args.rescore) if run.question_id in ids]
         elif graph is not None:
-            runs = asyncio.run(run_all(graph, questions, args.concurrency))
+            runs = asyncio.run(run_all(graph, questions, **options))
         else:
-            runs = asyncio.run(run_real_graph(questions, args.concurrency))
+            runs = asyncio.run(run_real_graph(questions, **options))
+        if judge is not None:
+            asyncio.run(judge_runs(judge, questions, runs))
     except Exception as error:
         print(f"Could not run: {type(error).__name__}: {error}", file=sys.stderr)
         return 2
 
+    if not runs:
+        print("Could not run: the file has no run of these questions", file=sys.stderr)
+        return 2
+
+    made_with = load_setup(args.rescore) if args.rescore else setup()
+    made_with["judge"] = judge.name if judge else "none"
     summary = summarise(questions, runs)
-    path = save(args.out, questions, runs, summary)
+    save(path, questions, runs, summary, made_with)
+    journal.unlink(missing_ok=True)
     print(path.with_suffix(".md").read_text(encoding="utf-8"))
     print(f"Saved {path}")
     if all(run.error for run in runs):

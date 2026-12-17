@@ -12,6 +12,9 @@ from app.graph.citations import cited_numbers, normalize_citations, strip_citati
         ("A [1](https://evil.example/x).", "A [1]."),
         ("A [1].\n\n## References\n\n[2] Other", "A [1]."),
         ("A [1].\n\n**Références :**\n[2] Other", "A [1]."),
+        ("A \u30101\u3011 and \u30102, 3\u3011.", "A [1] and [2][3]."),
+        ("A \u30101\u20113\u3011, B \u30102\u2020source\u3011.", "A [1][2][3], B [2]."),
+        ("A \u3010note\u3011.", "A \u3010note\u3011."),
         ("The references [1] are good.", "The references [1] are good."),
     ],
 )

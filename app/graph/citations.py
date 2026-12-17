@@ -9,9 +9,15 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Literal
 
-# \u2013 is the long dash of "1\u20133".
+# \u2010 to \u2013 are other dashes, as in "1\u20133".
 # [1], [1, 2] or [1-3], with the link a model sometimes adds after it.
-_CITATION = re.compile(r"\[(\d+(?:\s*[,;\u2013-]\s*\d+)*)\](?:\([^)\s]*\))?")
+_CITATION = re.compile(r"\[(\d+(?:\s*[,;\u2010-\u2013-]\s*\d+)*)\](?:\([^)\s]*\))?")
+# Some models write \u30101\u3011, or \u30101\u2020source\u3011, instead of [1].
+_OTHER_BRACKETS = re.compile(
+    r"\u3010\s*(\d[\d\s,;\u2010-\u2013-]*)(?:\u2020[^\u3011]*)?\u3011"
+)
+# The writer knew that a source was needed, and had none.
+UNKNOWN_SOURCE = re.compile(r"\[\s*\?+\s*\]")
 _REFERENCE_HEADING = re.compile(
     r"^[#*\s]*(references|sources|bibliography|références|bibliographie)[:*\s]*$",
     re.IGNORECASE | re.MULTILINE,
@@ -51,6 +57,7 @@ def normalize_citations(report: str) -> str:
     """
 
     body = _REFERENCE_HEADING.split(report, maxsplit=1)[0]
+    body = _OTHER_BRACKETS.sub(lambda match: f"[{match[1].strip(' ,;')}]", body)
     return _CITATION.sub(lambda match: _expand(match.group(1)), body).strip()
 
 
@@ -132,7 +139,7 @@ def strip_citations(report: str, invalid: Collection[int]) -> str:
 def _expand(group: str) -> str:
     numbers: list[int] = []
     for part in re.split(r"\s*[,;]\s*", group):
-        bounds = [int(number) for number in re.split(r"\s*[\u2013-]\s*", part)]
+        bounds = [int(number) for number in re.split(r"\s*[\u2010-\u2013-]\s*", part)]
         first, last = bounds[0], bounds[-1]
         if len(bounds) == 2 and first < last <= first + 50:
             numbers += range(first, last + 1)

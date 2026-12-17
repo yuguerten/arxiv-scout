@@ -241,11 +241,13 @@ To reach the web API from other machines, set `APP_ENV=production` and a secret
 ```bash
 uv run pytest
 uv run ruff check . && uv run ruff format --check .
-uv run python -m evals.run --limit 3 --allow-missing-baseline
+uv run python -m evals.run --quick
 ```
 
-Tests need no network. The evaluation calls the real LLM, arXiv and OpenAlex. It has 25
-questions, each in a `dev` or `holdout` split (`--split`). The agent never sees them.
+Tests need no network. The evaluation calls the real LLM, arXiv and OpenAlex, and the
+Codex command line to grade the reports (`--judge api` uses your LLM API instead). It has 48
+questions from 7 fields, with 138 facts that good reports contain, and 14 rules that the
+agent must respect. The agent never sees the questions.
 [docs/evaluation.md](docs/evaluation.md) explains the questions and the scores.
 
 ## Where things are
@@ -258,6 +260,6 @@ questions, each in a `dev` or `holdout` split (`--split`). The agent never sees 
 | `app/tools/` | arXiv and OpenAlex clients, ranking |
 | `app/storage/`, `app/indexing/` | Saved papers, Weaviate library, PDF indexing |
 | `app/api/`, `app/cli.py` | Web API and page, terminal client |
-| `evals/` | Evaluation questions, scores and gate |
+| `evals/` | Evaluation questions, rules, judge, scores and gate |
 | `docs/` | Evaluation guide and system design figure |
 | `tests/` | Unit tests, and integration tests for Weaviate |

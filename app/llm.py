@@ -44,14 +44,27 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
     return cast(BaseChatModel, model.with_fallbacks([fallback]))
 
 
-def build_report_model(settings: Settings) -> BaseChatModel:
+def build_report_model(
+    settings: Settings, reasoning_effort: str | None = None
+) -> BaseChatModel:
     """The main model gets one try at the report, then the second model writes it.
 
-    A slow report used to take 5 timeouts of 2 minutes before the second model was
-    asked. A report cut off by the token limit counts as a failed try too.
+    A slow report used to take 5 timeouts before the second model was asked. A report
+    cut off by the token limit counts as a failed try too. The report has its own
+    limits, because it needs more time than the other answers.
+
+    `reasoning_effort` is for the main model only: the second keeps its default.
     """
 
+    settings = settings.model_copy(
+        update={
+            "llm_max_tokens": settings.report_max_tokens,
+            "llm_timeout_seconds": settings.report_timeout_seconds,
+        }
+    )
     model, fallback = build_chat_models(settings, retries=0)
+    if reasoning_effort:
+        model = model.model_copy(update={"reasoning_effort": reasoning_effort})
     if fallback is None:
         return model
     one_try = model | RunnableLambda(_complete)

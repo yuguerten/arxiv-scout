@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from app.config import Settings
 from app.graph import prompts
-from app.graph.citations import cited_numbers, strip_citations
+from app.graph.citations import UNKNOWN_SOURCE, cited_numbers, strip_citations
 from app.graph.guardrails import (
     ClaimGuardrail,
     NumbersGuardrail,
@@ -58,6 +58,8 @@ from app.tools.ranking import best_papers, rank_papers
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+
+NO_REPORT = "No cited report: only the paper list is shown"
 
 SCOUT_RESULTS = 10
 PASSAGES_PER_PAPER = 4  # keeps prompts and checkpoints small
@@ -519,7 +521,11 @@ class ResearchNodes:
         )
         await self._save(state, problems)
         direct = sum(state["kept"][p.arxiv_id].relevance == "direct" for p in approved)
-        enough = len(approved) >= self._settings.max_papers and direct > 0
+        enough = (
+            len(approved) >= self._settings.max_papers
+            and direct > 0
+            and NO_REPORT not in problems
+        )
         report = f"{report}\n\n## References\n\n{references}"
         if checks:
             report += f"\n\n## Automatic checks\n\n{checks}"
@@ -566,8 +572,7 @@ class ResearchNodes:
             ),
             as_data("brief", brief.as_text() if brief else state["refined_question"]),
         ]
-        # The report model: one try, then the second model.
-        llm = self._deps.report_llm or self._deps.llm
+        llm = self._deps.rank_llm or self._deps.llm
         groups = [shown[i : i + RANK_GROUP] for i in range(0, len(shown), RANK_GROUP)]
         rankings = await asyncio.gather(
             *(
@@ -693,7 +698,7 @@ class ResearchNodes:
         invalid = cited_numbers(report) - valid
         if not cited_numbers(report) - invalid:
             # Text without any source cannot be checked, so it is not shown.
-            problems.append("No cited report: only the paper list is shown")
+            problems.append(NO_REPORT)
             report = "Papers found for this question:\n\n" + "\n".join(
                 f"- {paper.title} [{number}]"
                 for number, paper in enumerate(approved, start=1)
@@ -704,6 +709,8 @@ class ResearchNodes:
             report = strip_citations(report, invalid)
             checks = strip_citations(checks, invalid)
             problems.append(f"Removed citations to unknown papers: {sorted(invalid)}")
+        if unknown := len(UNKNOWN_SOURCE.findall(report)):
+            problems.append(f"{unknown} claim(s) have no source, marked [?]")
         doubtful = len({finding.sentence for finding in findings})
         if doubtful:
             problems.append(
