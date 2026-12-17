@@ -6,6 +6,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from langchain_core.callbacks import BaseCallbackHandler
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
@@ -594,6 +595,31 @@ async def test_scope_only_stops_at_the_brief() -> None:
     assert run.error is None  # this graph crashes as soon as the research starts
     assert (run.status, run.briefs, run.report) == ("scoped", ["Brief"], "")
     assert run.clarifying_questions == ["Which one (0)?"]
+
+
+async def test_runs_are_traced_under_the_name_of_the_question() -> None:
+    question = make_question("a", ("1",))
+    seen: list[dict] = []
+
+    class Recorder(BaseCallbackHandler):
+        def on_chain_start(self, *args, metadata=None, **kwargs) -> None:
+            seen.append(metadata or {})
+
+    class FakeTracing:
+        def run_config(self, thread_id: str) -> dict:
+            return {
+                "configurable": {"thread_id": thread_id},
+                "callbacks": [Recorder()],
+                "metadata": {"langfuse_session_id": thread_id},
+            }
+
+    graph = fake_graph({question.question: "1"})
+    run = await runner.run_question(graph, question, tracing=FakeTracing())
+
+    assert run.error is None
+    assert seen[0]["langfuse_trace_name"] == "eval a"
+    assert seen[0]["langfuse_tags"] == ["eval"]
+    assert len({data["langfuse_session_id"] for data in seen}) == 1
 
 
 async def test_each_finished_run_is_written_at_once(tmp_path: Path) -> None:

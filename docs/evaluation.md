@@ -139,6 +139,9 @@ python -m evals.run --ids lora,hubble-tension
 python -m evals.run --rescore evals/results/<file>.json   # new labels, no new run
 ```
 
+With the Langfuse keys in `.env`, each question is also a Langfuse session, with the tag
+`eval` and the trace name `eval <question id>`.
+
 Results go to `evals/results/` as JSON and Markdown. Each finished run is also written
 at once to a `.jsonl` file there. If the evaluation stops halfway, give that file to
 `--rescore`. Two questions run at a time

@@ -27,6 +27,7 @@ from langgraph.types import Command
 from app.config import Settings
 from app.graph.state import Citation, ResearchBrief, ResearchTask
 from app.models import PaperCandidate
+from app.observability import Tracing
 from evals.gate import BaselineMismatch, compare
 from evals.judge import Judge, judge_runs, open_judge, statements_of
 from evals.metrics import Summary, citation_problems, mentions_rate_limit, summarise
@@ -98,8 +99,12 @@ async def run_question(
     timeout: float = TIMEOUT_SECONDS,
     scope_only: bool = False,
     trial: int = 1,
+    tracing: Tracing | None = None,
 ) -> Run:
-    """One question to one `Run`. Never raises: a crash is a result too."""
+    """One question to one `Run`. Never raises: a crash is a result too.
+
+    In Langfuse, each question is one session whose traces have the tag "eval".
+    """
     run = Run(
         question_id=question.id,
         question=question.question,
@@ -107,10 +112,16 @@ async def run_question(
         scope_only=scope_only,
     )
     usage = UsageMetadataCallbackHandler()
-    config = {
-        "configurable": {"thread_id": f"eval-{question.id}-{uuid.uuid4().hex}"},
-        "callbacks": [usage],
-    }
+    thread_id = f"eval-{question.id}-{uuid.uuid4().hex}"
+    config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+    if tracing is not None:
+        config = {**tracing.run_config(thread_id)}
+        config["metadata"] = {
+            **config["metadata"],
+            "langfuse_trace_name": f"eval {question.id}",
+            "langfuse_tags": ["eval"],
+        }
+    config["callbacks"] = [*config.get("callbacks", []), usage]
     started = time.monotonic()
     try:
         state, pauses = await asyncio.wait_for(
@@ -168,6 +179,7 @@ async def run_all(
     trials: int = 1,
     scope_only: bool = False,
     journal: Path | None = None,
+    tracing: Tracing | None = None,
 ) -> list[Run]:
     """Run every question `trials` times. `journal`: where to write each finished run
     at once, so that a computer that stops after five hours loses only one run."""
@@ -176,7 +188,11 @@ async def run_all(
     async def one(question: Question, trial: int) -> Run:
         async with slots:
             run = await run_question(
-                graph, question, scope_only=scope_only, trial=trial
+                graph,
+                question,
+                scope_only=scope_only,
+                trial=trial,
+                tracing=tracing,
             )
         print(f"{question.id}: {run.error or run.status} ({run.seconds:.0f}s)")
         if journal is not None:
@@ -204,8 +220,13 @@ async def run_real_graph(questions: Sequence[Question], **options: Any) -> list[
         # The MCP server is another process that reads the environment and `.env`:
         # environment variables win over `.env`, so it gets the same storage.
         with environment({name.upper(): value for name, value in storage.items()}):
-            async with open_app_graph(Settings(**storage)) as graph:
-                return await run_all(graph, questions, **options)
+            settings = Settings(**storage)
+            tracing = Tracing(settings)
+            try:
+                async with open_app_graph(settings) as graph:
+                    return await run_all(graph, questions, tracing=tracing, **options)
+            finally:
+                await asyncio.to_thread(tracing.close)  # send the last traces
 
 
 @contextmanager
