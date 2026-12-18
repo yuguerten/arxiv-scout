@@ -292,7 +292,7 @@ class ArxivSource:
         """`params` is called when the request starts, after the wait."""
 
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
-        headers = {"User-Agent": "agentic-literature-researcher/0.1"}
+        headers = {"User-Agent": "arxiv-scout/0.1"}
         async with self._pacer:
             async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
                 response = await request_with_retries(

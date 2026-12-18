@@ -45,7 +45,7 @@ class PdfDownloader:
                 transport=self._transport,
                 timeout=60.0,
                 follow_redirects=True,
-                headers={"User-Agent": "agentic-literature-researcher/0.1"},
+                headers={"User-Agent": "arxiv-scout/0.1"},
                 event_hooks={"request": [self._before_request]},
             ) as client,
         ):

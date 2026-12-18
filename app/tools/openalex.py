@@ -150,7 +150,7 @@ class OpenAlexSource:
         if self._key:
             params["api_key"] = self._key
         timeout = httpx.Timeout(connect=15.0, read=60.0, write=15.0, pool=15.0)
-        headers = {"User-Agent": "agentic-literature-researcher/0.1"}
+        headers = {"User-Agent": "arxiv-scout/0.1"}
         async with self._pacer:
             # Checked inside the pacer: requests that were queued behind the one
             # that found the budget spent stop here too.
