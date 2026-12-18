@@ -260,6 +260,26 @@ questions from 7 fields, with 138 facts that good reports contain, and 14 rules 
 agent must respect. The agent never sees the questions.
 [docs/evaluation.md](docs/evaluation.md) explains the questions and the scores.
 
+### Results on the quick set
+
+8 questions, each asked once (`--quick`). It is a quick check, not a final score: with
+so few questions, a score can be off by about 25 points either way.
+
+| | No limits | + token bucket, context editing | + notes |
+|---|---|---|---|
+| Date | 17 Dec 2026 | 18 Dec 2026 | 18 Dec 2026 |
+| Must-have facts in the report | 81% | 57% | **81%** |
+| Known papers in the final list | 80% | 82% | **90%** |
+| Rules respected | 100% | 99% | **100%** |
+| Researchers that crashed | 0 | 3 | **0** |
+| Tokens sent to the model | 15.7M | 6.8M | **5.5M** |
+| Time per question (median) | 20 min | 16 min | 19 min |
+
+The middle run hit a bug: researchers stopped after 22 model calls because of LangGraph's
+step limit. It is fixed in the last run, together with the notes.
+Before the token bucket, a run of 6 questions had 13 model calls refused for rate
+limits even after retries; since then, none.
+
 ## Where things are
 
 | Path | Content |
