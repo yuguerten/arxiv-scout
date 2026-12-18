@@ -1,4 +1,4 @@
-"""Searchable passages in Weaviate, local Docker or Weaviate Cloud.
+"""Searchable passages in Weaviate (Weaviate Cloud).
 
 Uses weaviate-client directly instead of LangChain's WeaviateVectorStore, which
 needs a second, blocking client next to the async one, and has no delete by

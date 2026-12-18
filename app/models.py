@@ -41,7 +41,6 @@ class PaperCandidate(BaseModel):
     updated_at: date | None = None
     doi: str | None = None
 
-    semantic_scholar_id: str | None = None
     citation_count: int | None = None
     influential_citation_count: int | None = None
     citation_source: str | None = None

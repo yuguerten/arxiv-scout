@@ -185,30 +185,3 @@ rules, completed runs and citations. They are starting values based on a simple 
 measurements. The gate catches a broken release, not a small loss: a true drop of 10
 points usually passes. Run it on all questions, since a subset is noisier. Once you
 have seen how much repeated runs differ, make the limits tighter.
-
-## Before: the old critic
-
-The old agent approved papers with a keyword rule. `python -m evals.old_critic` applies
-an exact copy of that rule to the 119 known good papers of the first 22 questions,
-with their real abstracts. It was measured when the set had 25 questions, with the
-names their kinds had then.
-
-| Questions | Known papers | Rejected | Rejected, best case |
-|---|---|---|---|
-| Easy | 35 | 4 (11%) | 3 (9%) |
-| Medium | 28 | 4 (14%) | 2 (7%) |
-| Everyday words | 29 | 1 (3%) | 1 (3%) |
-| Narrow | 16 | 5 (31%) | 4 (25%) |
-| Ambiguous | 11 | 0 | 0 |
-| **All** | **119** | **14 (12%)** | **10 (8%)** |
-
-The rule needs query words in the title: a paper with every query word in its abstract
-and none in its title scores 0.30, below the 0.35 limit. For example, it
-rejected QLoRA, DINOv2 and the original grokking paper.
-
-Be careful with this number. The old keywords came from an LLM; here, each query was
-written by hand, before seeing any score, by someone who knows the usual terms. "Best
-case" keeps the words of that query that help the old critic most. A weaker query would
-reject more. It also says nothing about wrong papers that were approved, or good papers
-the search never found. Do not compare it with "known papers found" above: those
-measure the whole agent.

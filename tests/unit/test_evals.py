@@ -32,7 +32,6 @@ from evals.metrics import (
     share_score,
     summarise,
 )
-from evals.old_critic import QUERIES, best_case_rejected, old_critic_approves
 from evals.questions import (
     Expect,
     Fact,
@@ -108,8 +107,6 @@ def test_question_set_is_well_formed() -> None:
         assert set(question.expect.cite) <= question.relevant_ids
         assert len(question.relevant_ids) == len(question.relevant)
         assert not question.relevant_ids & question.not_relevant_ids
-    # The old critic was measured on the questions that existed before the refactor.
-    assert set(QUERIES) <= {q.id for q in questions if q.has_answer}
 
 
 def test_question_written_from_the_user_words() -> None:
@@ -761,23 +758,3 @@ def test_unknown_question_id_is_refused(
     two_questions: list[Question], tmp_path: Path
 ) -> None:
     assert runner.main(["--ids", "nope", "--out", str(tmp_path)], fake_graph({})) == 2
-
-
-# Old critic
-
-
-def test_old_critic_needs_query_words_in_the_title() -> None:
-    query = "adaptive retrieval language model"
-    abstract = "An adaptive retrieval method for any language model."
-
-    assert not old_critic_approves(query, "Look It Up When Needed", abstract)
-    assert old_critic_approves(query, "Adaptive Retrieval", abstract)
-    assert not old_critic_approves(query, "Adaptive Retrieval", "")
-
-
-def test_best_case_keeps_the_kindest_words() -> None:
-    papers = [("Alpha Beta", "alpha beta gamma delta")]
-    query = "alpha beta gamma delta one two three four five six"
-
-    assert not old_critic_approves(query, *papers[0])
-    assert best_case_rejected(query, papers) == 0

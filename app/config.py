@@ -48,7 +48,6 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1024
 
     # Paper APIs
-    semantic_scholar_api_key: SecretStr | None = None
     # OpenAlex: relevance search and citations. Works without a key on a small
     # shared daily budget; a free key (openalex.org/settings/api) gives $1 a day.
     openalex_api_key: SecretStr | None = None
@@ -60,7 +59,7 @@ class Settings(BaseSettings):
     indexer_backend: Literal["inline", "off"] = "inline"
     data_dir: str = ".data"
 
-    # Weaviate: http://localhost:8080 for Docker, or a Weaviate Cloud URL + key.
+    # Weaviate: a Weaviate Cloud URL + key (or any Weaviate you run).
     weaviate_url: str = "http://localhost:8080"
     weaviate_grpc_port: int = 50051
     weaviate_api_key: SecretStr | None = None

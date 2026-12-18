@@ -25,7 +25,7 @@ stop. A workflow is predictable and cheap. An agent is worth its cost when the n
 depends on what the last one found.
 
 The first version was a workflow: clarify, plan, search, grade, write, for 2 or 3
-rounds. It failed on a real question (see [PROGRESS.md](PROGRESS.md)). The planner wrote
+rounds. It failed on a real question. The planner wrote
 searches from the model's memory, with the wrong words, and no step could follow a lead
 such as "who cites this paper?". Searching the literature is the part where each step
 depends on the last result, so that part is now done by agents. The parts before and
@@ -223,11 +223,7 @@ totals and a link to the Langfuse session; it is also saved in `.data/reports/`.
 `.data/logs/cli.log`, and those of the MCP server `papers` to `.data/logs/mcp.log`.
 
 By default everything stays in memory or in `.data/`. To keep the library between
-restarts, start Weaviate and set `LIBRARY_BACKEND=weaviate` in `.env`:
-
-```bash
-docker compose up -d
-```
+restarts, set `LIBRARY_BACKEND=weaviate` and your Weaviate Cloud URL and key in `.env`.
 
 ## Where the data goes
 
@@ -236,7 +232,7 @@ docker compose up -d
 | State of each run | Memory, lost when the app stops |
 | PDFs and paper details | `.data/papers/` |
 | Reports and logs | `.data/reports/` and `.data/logs/` |
-| Library and full texts | Weaviate (Docker or Weaviate Cloud), or memory |
+| Library and full texts | Weaviate Cloud, or memory |
 | Traces | Langfuse, when its keys are set |
 
 `.env` holds your keys and `.data/` the papers. Git ignores both. `.env` chooses the

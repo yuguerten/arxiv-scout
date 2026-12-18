@@ -1,4 +1,5 @@
-"""Runs against a real Weaviate: `docker compose up -d`, then pytest -m integration."""
+"""Runs against a local Weaviate you start yourself (pytest -m integration). Weaviate
+Cloud's free plan allows one collection only, so the test cannot make its own there."""
 
 from uuid import uuid4
 
