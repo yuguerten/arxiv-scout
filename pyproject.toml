@@ -55,4 +55,4 @@ ignore = ["E501"]
 
 
 [tool.uv]
-default-groups = ["dev", "plot", "cli"]
+default-groups = ["dev", "cli"]
