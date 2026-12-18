@@ -89,6 +89,8 @@ The model decides what to search. Code decides what is allowed.
 - Each researcher stops after 30 tool calls, 25 model calls or 7 minutes. Once its
   conversation passes about 12,000 tokens, old tool results are replaced by a short note
   (LangChain's `ContextEditingMiddleware`): only the last 3 stay, with its kept papers.
+  Code then adds short notes at the end of the request: the calls already made, the
+  papers kept, and the papers seen (ID, year, title), so the model does not lose track.
 - All model calls share one budget per minute, a little under the API key's limits
   (`LLM_TOKENS_PER_MINUTE`, `LLM_REQUESTS_PER_MINUTE`). A call waits for the budget
   instead of being refused with a 429.

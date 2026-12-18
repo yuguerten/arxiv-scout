@@ -330,3 +330,37 @@ async def test_old_results_are_cleared_but_kept_papers_stay(monkeypatch) -> None
     ]
     # The notebook saw every paper, cleared or not.
     assert len(outcome.seen) == 5 and list(outcome.kept) == ["2401.00001"]
+    # Code adds notes at the end, so the model still knows what it saw.
+    notes = sent[-1]
+    assert notes.type == "human" and notes.text.startswith("Your notes")
+    assert "- 2401.00001 (direct)" in notes.text
+    assert "2401.00002 (2025) Paper 2401.00002" in notes.text
+    assert 'search_openalex {"query": "q1"}' in notes.text
+
+
+async def test_no_notes_while_nothing_is_cleared() -> None:
+    tools = FakePaperTools({"search_openalex": {"q": [make_paper("2401.00001")]}})
+    llm = model(search("q"), finish())
+
+    await run_researcher(llm, None, tools.tools(), BRIEF, TASK, settings())
+
+    _, sent = llm.calls[-1]
+    assert sent[-1].type == "tool"
+
+
+async def test_a_researcher_that_never_finishes_stops_at_its_model_call_limit() -> None:
+    papers = {f"q{i}": [make_paper(f"2401.{i:05d}")] for i in range(60)}
+    llm = model(*(search(f"q{i}") for i in range(60)))
+    limits = settings(researcher_max_model_calls=25, researcher_max_tool_calls=60)
+
+    outcome = await run_researcher(
+        llm,
+        None,
+        FakePaperTools({"search_openalex": papers}).tools(),
+        BRIEF,
+        TASK,
+        limits,
+    )
+
+    assert outcome.task.stop_reason == "limit reached"
+    assert len(llm.calls) == 25

@@ -3,6 +3,8 @@
 The model decides which tools to call and when to stop. Code keeps it safe:
 - it can only keep a paper that a tool really returned, inside the period;
 - the same call twice gets "already done" instead of a second search;
+- old tool results are cleared to save tokens, and code adds short notes of what
+  was searched, seen and kept, so the model does not lose track;
 - tool calls, model calls and time are limited.
 """
 
@@ -23,11 +25,13 @@ from langchain.agents.middleware import (
     ContextEditingMiddleware,
     ModelCallLimitMiddleware,
     ModelFallbackMiddleware,
+    ModelRequest,
+    ModelResponse,
     ToolCallLimitMiddleware,
     ToolCallRequest,
 )
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, tool
 from langgraph.types import Command
@@ -66,6 +70,9 @@ REMIND_AFTER_CALLS = 6
 CLEAR_RESULTS_ABOVE_TOKENS = 12_000
 RESULTS_KEPT = 3
 CLEARED = "[old result removed to save space; the papers you kept are safe]"
+# Notes list at most this many seen papers, the latest first: each costs ~20 tokens.
+NOTES_MAX_SEEN = 80
+NOTES_TITLE_CHARS = 70
 ALREADY_DONE = (
     "You already made this exact call. Change the terms or the tool, or keep papers "
     "and finish."
@@ -82,6 +89,7 @@ class Notebook:
     kept: dict[str, KeptPaper] = field(default_factory=dict)
     passages: dict[str, list[Passage]] = field(default_factory=dict)
     calls: set[str] = field(default_factory=set)
+    searches: list[str] = field(default_factory=list)
     tool_calls: int = 0
     summary: str = ""
     finished: bool = False
@@ -108,6 +116,31 @@ class Notebook:
             known = self.passages.setdefault(key, [])
             if all(p.index != passage.index for p in known):
                 known.append(passage)
+
+    def notes(self) -> str:
+        """A short record of the research so far, written by code for the model."""
+        lines = [
+            "Your notes, written by the system (older tool results were removed "
+            "to save space; these notes keep track of them):",
+            f"Calls already made ({len(self.searches)}):",
+            *(f"- {s}" for s in self.searches),
+            f"Papers kept ({len(self.kept)}):",
+            *(f"- {k.arxiv_id} ({k.relevance})" for k in self.kept.values()),
+        ]
+        others = [p for key, p in self.seen.items() if key not in self.kept]
+        shown = others[::-1][:NOTES_MAX_SEEN]
+        lines.append(f"Papers seen and not kept ({len(others)}, latest first):")
+        for paper in shown:
+            year = paper.published_at.year if paper.published_at else "?"
+            lines.append(
+                f"- {paper.arxiv_id} ({year}) {paper.title[:NOTES_TITLE_CHARS]}"
+            )
+        if len(others) > len(shown):
+            lines.append(f"- and {len(others) - len(shown)} older ones")
+        lines.append(
+            "You can keep any of these by ID. Do not search again for what is here."
+        )
+        return "\n".join(lines)
 
 
 def result_text(content: Any) -> str:
@@ -164,6 +197,9 @@ class NotebookMiddleware(AgentMiddleware):
                 )
             self.reads += 1
         self.notebook.calls.add(key)
+        self.notebook.searches.append(
+            call["name"] + " " + json.dumps(call.get("args", {}), ensure_ascii=False)
+        )
         self.notebook.tool_calls += 1
         result = await handler(request)
         if not isinstance(result, ToolMessage):
@@ -176,6 +212,30 @@ class NotebookMiddleware(AgentMiddleware):
                 update={"content": result_text(result.content) + reminder}
             )
         return result
+
+
+class NotesMiddleware(AgentMiddleware):
+    """Once old tool results are cleared, adds the notebook's notes at the end of
+    what the model gets. At the end, so the start of the request, which the API
+    caches, stays the same. Must come after ContextEditingMiddleware."""
+
+    def __init__(self, notebook: Notebook) -> None:
+        super().__init__()
+        self.notebook = notebook
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse | AIMessage:
+        cleared = any(
+            isinstance(m, ToolMessage) and m.content == CLEARED
+            for m in request.messages
+        )
+        if not cleared:
+            return await handler(request)
+        notes = HumanMessage(self.notebook.notes())
+        return await handler(request.override(messages=[*request.messages, notes]))
 
 
 def notebook_tools(notebook: Notebook) -> list[BaseTool]:
@@ -268,6 +328,7 @@ async def run_researcher(
                 )
             ]
         ),
+        NotesMiddleware(notebook),
     ]
     if fallback is not None:
         middleware.append(ModelFallbackMiddleware(fallback))
@@ -297,7 +358,9 @@ async def run_researcher(
     run_config: RunnableConfig = {
         **(config or {}),
         "run_name": label,
-        "recursion_limit": 4 * settings.researcher_max_model_calls + 10,
+        # A safety net only: the call limits above end the run first. One model call
+        # is about 5 graph steps (model, tools and the middleware hooks).
+        "recursion_limit": 10 * settings.researcher_max_model_calls + 20,
     }
     metadata = dict((config or {}).get("metadata") or {})
     metadata["researcher"] = label
