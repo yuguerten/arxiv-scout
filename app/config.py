@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     # At temperature 0 the report once repeated one phrase until the token limit. The
     # other steps stay at `llm_temperature`, so their answers can be repeated.
     report_temperature: float = 0.7
+    # Limits of the API key, shared by every model call of the process: a call waits
+    # rather than be refused. A little under what the API allows. 0 turns them off.
+    llm_tokens_per_minute: int = 200_000
+    llm_requests_per_minute: int = 40
 
     # Embeddings. The address and the key fall back to those of the LLM when empty.
     embedding_base_url: str | None = None

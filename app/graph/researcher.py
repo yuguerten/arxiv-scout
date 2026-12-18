@@ -19,6 +19,8 @@ from typing import Any, Literal
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
+    ClearToolUsesEdit,
+    ContextEditingMiddleware,
     ModelCallLimitMiddleware,
     ModelFallbackMiddleware,
     ToolCallLimitMiddleware,
@@ -58,9 +60,15 @@ KEEP_REMINDER = (
 AFTER_BUDGET_CALLS = 15
 # After this many calls without a kept paper, every result carries a reminder.
 REMIND_AFTER_CALLS = 6
+# Every model call resends the whole conversation, and all calls share the API's
+# tokens per minute. Above this size, old tool results are replaced by a short note;
+# the last ones stay, and so do keep_paper and finish.
+CLEAR_RESULTS_ABOVE_TOKENS = 12_000
+RESULTS_KEPT = 3
+CLEARED = "[old result removed to save space; the papers you kept are safe]"
 ALREADY_DONE = (
-    "You already made this exact call: its result is above. Change the terms or "
-    "the tool, or keep papers and finish."
+    "You already made this exact call. Change the terms or the tool, or keep papers "
+    "and finish."
 )
 
 
@@ -249,6 +257,16 @@ async def run_researcher(
         ),
         ModelCallLimitMiddleware(
             run_limit=settings.researcher_max_model_calls, exit_behavior="end"
+        ),
+        ContextEditingMiddleware(
+            edits=[
+                ClearToolUsesEdit(
+                    trigger=CLEAR_RESULTS_ABOVE_TOKENS,
+                    keep=RESULTS_KEPT,
+                    exclude_tools=AGENT_TOOLS,
+                    placeholder=CLEARED,
+                )
+            ]
         ),
     ]
     if fallback is not None:

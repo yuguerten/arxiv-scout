@@ -15,6 +15,7 @@ from openai import LengthFinishReasonError, RateLimitError
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
+from app.rate_limit import shared_budget
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -91,8 +92,15 @@ def build_chat_models(
         # its own address, and send a key to the wrong provider.
         raise ValueError("set LLM_BASE_URL and LLM_API_KEY")
 
+    budget = shared_budget(
+        settings.llm_base_url,
+        settings.llm_tokens_per_minute,
+        settings.llm_requests_per_minute,
+    )
+
     def chat_model(name: str, max_retries: int) -> ChatOpenAI:
         return ChatOpenAI(
+            http_async_client=budget.http_client() if budget else None,
             model=name,
             base_url=settings.llm_base_url,
             api_key=settings.llm_api_key,

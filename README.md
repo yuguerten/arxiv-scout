@@ -86,8 +86,13 @@ The model decides what to search. Code decides what is allowed.
   first arXiv version.
 - The same tool call with the same arguments gets "already done" instead of a second
   request.
-- Each researcher stops after 30 tool calls, 25 model calls or 7 minutes. A researcher
-  that fails does not stop the others, and what it kept still counts.
+- Each researcher stops after 30 tool calls, 25 model calls or 7 minutes. Once its
+  conversation passes about 12,000 tokens, old tool results are replaced by a short note
+  (LangChain's `ContextEditingMiddleware`): only the last 3 stay, with its kept papers.
+- All model calls share one budget per minute, a little under the API key's limits
+  (`LLM_TOKENS_PER_MINUTE`, `LLM_REQUESTS_PER_MINUTE`). A call waits for the budget
+  instead of being refused with a 429.
+- A researcher that fails does not stop the others, and what it kept still counts.
 - If the supervisor assigns nothing in the first round, code assigns the brief's
   subtopics. There is always one round of research.
 - Paper text comes from strangers. It is sent to the model as escaped JSON marked as

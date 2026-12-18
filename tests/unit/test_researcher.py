@@ -10,6 +10,7 @@ from app.graph import prompts
 from app.graph.researcher import (
     ALREADY_DONE,
     BUDGET_SPENT,
+    CLEARED,
     KEEP_REMINDER,
     READS_SPENT,
     Notebook,
@@ -299,3 +300,33 @@ async def test_results_carry_a_reminder_after_many_calls_without_a_kept_paper() 
     _, late = llm.calls[6]
     assert first not in early[-1].text
     assert first in late[-1].text
+
+
+async def test_old_results_are_cleared_but_kept_papers_stay(monkeypatch) -> None:
+    monkeypatch.setattr("app.graph.researcher.CLEAR_RESULTS_ABOVE_TOKENS", 1000)
+    papers = {
+        f"q{i}": [make_paper(f"2401.0000{i}", abstract="long words " * 200)]
+        for i in range(1, 6)
+    }
+    tools = FakePaperTools({"search_openalex": papers})
+    llm = model(
+        search("q1"),
+        keep("2401.00001"),
+        *(search(f"q{i}") for i in range(2, 6)),
+        finish(),
+    )
+
+    outcome = await run_researcher(llm, None, tools.tools(), BRIEF, TASK, settings())
+
+    _, sent = llm.calls[-1]  # what the model got before it finished
+    results = [m for m in sent if m.type == "tool"]
+    cleared = [m.name for m in results if m.text == CLEARED]
+    assert cleared == ["search_openalex", "search_openalex"]  # q1, q2
+    assert [m.name for m in results if m.text != CLEARED] == [
+        "keep_paper",
+        "search_openalex",
+        "search_openalex",
+        "search_openalex",
+    ]
+    # The notebook saw every paper, cleared or not.
+    assert len(outcome.seen) == 5 and list(outcome.kept) == ["2401.00001"]
