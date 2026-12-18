@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     report_reasoning_effort: str | None = "low"
     report_max_tokens: int = 8192
     report_timeout_seconds: float = 300.0
+    # At temperature 0 the report once repeated one phrase until the token limit. The
+    # other steps stay at `llm_temperature`, so their answers can be repeated.
+    report_temperature: float = 0.7
 
     # Embeddings. The address and the key fall back to those of the LLM when empty.
     embedding_base_url: str | None = None

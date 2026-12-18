@@ -51,7 +51,7 @@ def build_report_model(
 
     A slow report used to take 5 timeouts before the second model was asked. A report
     cut off by the token limit counts as a failed try too. The report has its own
-    limits, because it needs more time than the other answers.
+    limits, because it needs more time than the other answers, and its own temperature.
 
     `reasoning_effort` is for the main model only: the second keeps its default.
     """
@@ -60,6 +60,7 @@ def build_report_model(
         update={
             "llm_max_tokens": settings.report_max_tokens,
             "llm_timeout_seconds": settings.report_timeout_seconds,
+            "llm_temperature": settings.report_temperature,
         }
     )
     model, fallback = build_chat_models(settings, retries=0)

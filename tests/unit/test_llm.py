@@ -137,7 +137,7 @@ async def test_real_client_asks_for_json_without_tools_and_falls_back() -> None:
         assert "tools" not in request and "tool_choice" not in request
 
 
-async def test_report_has_its_own_token_limit() -> None:
+async def test_report_has_its_own_token_limit_and_temperature() -> None:
     requests: list[dict] = []
     async with chat_server(requests) as url:
         settings = Settings(
@@ -147,6 +147,7 @@ async def test_report_has_its_own_token_limit() -> None:
             llm_model="backup",
             llm_max_tokens=100,
             report_max_tokens=200,
+            report_temperature=0.7,
         )
         settings = settings.model_copy(update={"llm_fallback_model": None})
         for model in (build_chat_model(settings), build_report_model(settings)):
@@ -154,6 +155,7 @@ async def test_report_has_its_own_token_limit() -> None:
 
     sent = [r.get("max_tokens") or r.get("max_completion_tokens") for r in requests]
     assert sent == [100, 200]
+    assert [r.get("temperature") for r in requests] == [0.0, 0.7]
 
 
 async def test_only_the_main_model_gets_the_report_effort() -> None:
