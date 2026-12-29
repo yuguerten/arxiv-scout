@@ -229,3 +229,7 @@ docs/system_design_2_research_loop.png
 
 # Subagent worktrees
 .claude/worktrees/
+
+# docs
+deploy/*
+docs/
